@@ -77,6 +77,10 @@ public class SecurityConfig {
                                 "/api/v1/vulnerability/**")
                         .hasAnyRole("ADMIN", "ANALYST")
 
+                        .requestMatchers(HttpMethod.PATCH,
+                                "/api/v1/vulnerability/**")
+                        .hasAnyRole("ADMIN", "ANALYST")
+
                         .requestMatchers(HttpMethod.DELETE,
                                 "/api/v1/vulnerability/**")
                         .hasRole("ADMIN")

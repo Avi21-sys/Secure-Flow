@@ -118,6 +118,7 @@ public class IncidentServiceImpl implements IncidentService {
 
 
     @Override
+    @Transactional(readOnly = true)
     public List<IncidentResponse> getAllIncidents(){
 
 
@@ -133,6 +134,7 @@ public class IncidentServiceImpl implements IncidentService {
 
 
     @Override
+    @Transactional(readOnly = true)
     public IncidentResponse getIncidentById(Long id){
 
 
@@ -208,6 +210,7 @@ public class IncidentServiceImpl implements IncidentService {
 
 
     @Override
+    @Transactional(readOnly = true)
     public List<IncidentResponse> getByVulnerability(
             Long vulnerabilityId
     ){

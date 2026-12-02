@@ -27,14 +27,16 @@ public class AuditLog {
 
 
     @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
     private AuditAction action;
 
 
-
+    @Column(nullable = false)
     private String entityName;
 
 
 
+    @Column(nullable = false)
     private Long entityId;
 
 
@@ -43,7 +45,7 @@ public class AuditLog {
     private String description;
 
 
-
+    @Column(nullable = false)
     private LocalDateTime createdAt;
 
 

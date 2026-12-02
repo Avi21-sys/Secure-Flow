@@ -34,8 +34,7 @@ public class User {
     private LocalDateTime createdAt;
 
     @OneToMany(
-            mappedBy = "user",
-            cascade = CascadeType.ALL
+            mappedBy = "user"
     )
     @Builder.Default
     private List<AuditLog> auditLogs = new ArrayList<>();
