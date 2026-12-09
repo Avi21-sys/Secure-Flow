@@ -68,33 +68,61 @@ public class SecurityConfig {
                         )
                         .permitAll()
 
-                        // Vulnerability APIs
-                        .requestMatchers(HttpMethod.POST,
-                                "/api/v1/vulnerability/**")
-                        .hasAnyRole("ADMIN", "ANALYST")
 
-                        .requestMatchers(HttpMethod.PUT,
-                                "/api/v1/vulnerability/**")
-                        .hasAnyRole("ADMIN", "ANALYST")
+// Vulnerability Comment APIs - specific rules first
 
-                        .requestMatchers(HttpMethod.PATCH,
-                                "/api/v1/vulnerability/**")
-                        .hasAnyRole("ADMIN", "ANALYST")
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/v1/vulnerability/*/comments"
+                                )
+                                .hasAnyRole("ADMIN", "ANALYST", "DEVELOPER", "MANAGER")
 
-                        .requestMatchers(HttpMethod.DELETE,
-                                "/api/v1/vulnerability/**")
-                        .hasRole("ADMIN")
+                                .requestMatchers(
+                                        HttpMethod.PUT,
+                                        "/api/v1/vulnerability/comments/**"
+                                )
+                                .hasAnyRole("ADMIN", "ANALYST", "DEVELOPER", "MANAGER")
 
-                        .requestMatchers(HttpMethod.GET,
-                                "/api/v1/vulnerability/**")
-                        .hasAnyRole(
-                                "ADMIN",
-                                "ANALYST",
-                                "DEVELOPER",
-                                "MANAGER"
-                        )
+                                .requestMatchers(
+                                        HttpMethod.DELETE,
+                                        "/api/v1/vulnerability/comments/**"
+                                )
+                                .hasAnyRole("ADMIN", "ANALYST", "DEVELOPER", "MANAGER")
 
-                        //Incident APIs
+                                .requestMatchers(
+                                        HttpMethod.GET,
+                                        "/api/v1/vulnerability/*/comments"
+                                )
+                                .hasAnyRole("ADMIN", "ANALYST", "DEVELOPER", "MANAGER")
+
+// General Vulnerability APIs
+
+                                .requestMatchers(HttpMethod.POST,
+                                        "/api/v1/vulnerability/**")
+                                .hasAnyRole("ADMIN", "ANALYST")
+
+                                .requestMatchers(HttpMethod.PUT,
+                                        "/api/v1/vulnerability/**")
+                                .hasAnyRole("ADMIN", "ANALYST")
+
+                                .requestMatchers(HttpMethod.PATCH,
+                                        "/api/v1/vulnerability/**")
+                                .hasAnyRole("ADMIN", "ANALYST")
+
+                                .requestMatchers(HttpMethod.DELETE,
+                                        "/api/v1/vulnerability/**")
+                                .hasRole("ADMIN")
+
+                                .requestMatchers(HttpMethod.GET,
+                                        "/api/v1/vulnerability/**")
+                                .hasAnyRole(
+                                        "ADMIN",
+                                        "ANALYST",
+                                        "DEVELOPER",
+                                        "MANAGER"
+                                )
+
+                                //Incident APIs
 
                         // Incident APIs
                         .requestMatchers(HttpMethod.POST,
