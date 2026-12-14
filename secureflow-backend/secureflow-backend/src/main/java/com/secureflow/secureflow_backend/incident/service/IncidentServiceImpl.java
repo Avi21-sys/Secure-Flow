@@ -2,6 +2,7 @@ package com.secureflow.secureflow_backend.incident.service;
 
 import com.secureflow.secureflow_backend.audit.entity.AuditAction;
 import com.secureflow.secureflow_backend.audit.service.AuditService;
+import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.common.util.PaginationUtils;
@@ -13,6 +14,7 @@ import com.secureflow.secureflow_backend.incident.entity.IncidentSeverity;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
 import com.secureflow.secureflow_backend.incident.specification.IncidentSpecification;
+import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.user.entity.User;
 import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import com.secureflow.secureflow_backend.common.dto.PagedResponse;
@@ -39,14 +41,16 @@ public class IncidentServiceImpl implements IncidentService {
 
     private final UserRepository userRepository;
 
-    private final AuditService auditService;
+    private final ProjectMembershipService projectMembershipService;
 
+    private final AuditService auditService;
 
 
     @Override
     public IncidentResponse createIncident(
             CreateIncidentRequest request
     ) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
 
         Vulnerability vulnerability =
@@ -57,6 +61,9 @@ public class IncidentServiceImpl implements IncidentService {
                                 new ResourceNotFoundException("Vulnerability not found")
                         );
 
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, vulnerability.getProject().getId())) {
+            throw new ForbiddenException("You must be a member of the project to create incidents");
+        }
 
         User assignedUser = null;
 
@@ -76,7 +83,6 @@ public class IncidentServiceImpl implements IncidentService {
         }
 
 
-
         Incident incident = Incident.builder()
 
                 .title(request.getTitle())
@@ -92,13 +98,12 @@ public class IncidentServiceImpl implements IncidentService {
                 .build();
 
 
-
         Incident savedIncident =
                 incidentRepository.save(incident);
 
         auditService.logActivity(
 
-                SecurityUtils.getCurrentUserId(),
+                currentUserId,
 
                 AuditAction.CREATE,
 
@@ -120,9 +125,10 @@ public class IncidentServiceImpl implements IncidentService {
     @Override
     @Transactional(readOnly = true)
     public List<IncidentResponse> getAllIncidents(){
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
 
-        return incidentRepository.findAll()
+        return incidentRepository.findByUserId(currentUserId)
 
                 .stream()
 
@@ -136,6 +142,7 @@ public class IncidentServiceImpl implements IncidentService {
     @Override
     @Transactional(readOnly = true)
     public IncidentResponse getIncidentById(Long id){
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
 
         Incident incident =
@@ -146,6 +153,10 @@ public class IncidentServiceImpl implements IncidentService {
                                         "Incident not found"
                                 )
                         );
+
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, incident.getVulnerability().getProject().getId())) {
+            throw new ForbiddenException("You do not have access to this incident");
+        }
 
 
         return mapToResponse(incident);
@@ -164,6 +175,7 @@ public class IncidentServiceImpl implements IncidentService {
             Long vulnerabilityId,
             Long assignedToId
     ) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
         int validPage = PaginationUtils.validatePage(page);
         int validSize = PaginationUtils.validateSize(size);
 
@@ -187,6 +199,11 @@ public class IncidentServiceImpl implements IncidentService {
                 severity,
                 vulnerabilityId,
                 assignedToId
+        );
+
+        // Add user access filter
+        specification = specification.and((root, query, criteriaBuilder) ->
+                root.join("vulnerability").join("project").join("memberships").get("user").get("id").in(currentUserId)
         );
 
         Page<Incident> incidentPage =
@@ -214,6 +231,14 @@ public class IncidentServiceImpl implements IncidentService {
     public List<IncidentResponse> getByVulnerability(
             Long vulnerabilityId
     ){
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+
+        Vulnerability vulnerability = vulnerabilityRepository.findById(vulnerabilityId)
+                .orElseThrow(() -> new ResourceNotFoundException("Vulnerability not found"));
+
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, vulnerability.getProject().getId())) {
+            throw new ForbiddenException("You do not have access to this vulnerability's incidents");
+        }
 
 
         return incidentRepository
@@ -228,9 +253,9 @@ public class IncidentServiceImpl implements IncidentService {
     }
 
 
-
     @Override
     public void deleteIncident(Long id){
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         Incident incident =
                 incidentRepository.findById(id)
@@ -240,12 +265,16 @@ public class IncidentServiceImpl implements IncidentService {
                                 )
                         );
 
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, incident.getVulnerability().getProject().getId())) {
+            throw new ForbiddenException("You must be a member of the project to delete this incident");
+        }
+
 
         incidentRepository.delete(incident);
 
         auditService.logActivity(
 
-                SecurityUtils.getCurrentUserId(),
+                currentUserId,
 
                 AuditAction.DELETE,
 
@@ -266,6 +295,7 @@ public class IncidentServiceImpl implements IncidentService {
             Long id,
             UpdateIncidentRequest request
     ) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
 
         Incident incident =
@@ -275,6 +305,10 @@ public class IncidentServiceImpl implements IncidentService {
                                         "Incident not found with id: " + id
                                 )
                         );
+
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, incident.getVulnerability().getProject().getId())) {
+            throw new ForbiddenException("You must be a member of the project to update this incident");
+        }
 
 
         incident.setStatus(request.getStatus());
@@ -320,7 +354,7 @@ public class IncidentServiceImpl implements IncidentService {
 
         auditService.logActivity(
 
-                SecurityUtils.getCurrentUserId(),
+                currentUserId,
 
                 AuditAction.UPDATE,
 
@@ -414,6 +448,7 @@ public class IncidentServiceImpl implements IncidentService {
                 .resolutionNotes(incident.getResolutionNotes())
 
                 .build();
+
 
     }
 

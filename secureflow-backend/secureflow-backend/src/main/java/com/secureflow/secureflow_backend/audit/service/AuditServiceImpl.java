@@ -8,7 +8,9 @@ import com.secureflow.secureflow_backend.audit.repository.AuditRepository;
 import com.secureflow.secureflow_backend.audit.specification.AuditSpecification;
 import com.secureflow.secureflow_backend.common.exception.InvalidRequestException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
+import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.common.util.PaginationUtils;
+import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
 import com.secureflow.secureflow_backend.user.entity.User;
 import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import com.secureflow.secureflow_backend.common.dto.PagedResponse;
@@ -29,7 +31,9 @@ public class AuditServiceImpl implements AuditService{
 
     private final AuditRepository auditRepository;
 
-    private  final UserRepository userRepository;
+    private final UserRepository userRepository;
+
+    private final OrganizationMembershipService organizationMembershipService;
 
     @Override
     public AuditResponse createAudit(CreateAuditRequest request){
@@ -72,6 +76,8 @@ public class AuditServiceImpl implements AuditService{
             LocalDateTime startDate,
             LocalDateTime endDate
     ) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+
         if (startDate != null && endDate != null
                 && startDate.isAfter(endDate)) {
             throw new InvalidRequestException(
@@ -104,6 +110,19 @@ public class AuditServiceImpl implements AuditService{
                 startDate,
                 endDate
         );
+
+        // Filter by user's organization memberships
+        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
+        if (!orgIds.isEmpty()) {
+            specification = specification.and((root, query, criteriaBuilder) ->
+                    root.join("user").join("organizationMemberships").get("organization").get("id").in(orgIds)
+            );
+        } else {
+            // User has no organization memberships, return empty results
+            specification = specification.and((root, query, criteriaBuilder) ->
+                    criteriaBuilder.disjunction()
+            );
+        }
 
         Page<AuditLog> auditPage =
                 auditRepository.findAll(specification, pageable);

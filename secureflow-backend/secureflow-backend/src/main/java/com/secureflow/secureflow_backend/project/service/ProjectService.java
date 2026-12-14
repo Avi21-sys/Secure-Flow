@@ -14,4 +14,6 @@ public interface ProjectService {
     ProjectResponse getProjectById(Long id);
 
     List<ProjectResponse> getProjectsByOrganization(Long organizationId);
+
+    boolean isUserMemberOfAnyProject(Long userId);
 }

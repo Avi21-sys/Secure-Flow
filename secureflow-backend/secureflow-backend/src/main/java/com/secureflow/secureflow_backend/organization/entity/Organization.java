@@ -43,6 +43,14 @@ public class Organization {
     @Builder.Default
     private List<Project> projects = new ArrayList<>();
 
+    @OneToMany(
+            mappedBy = "organization",
+            cascade = CascadeType.ALL,
+            orphanRemoval = true
+    )
+    @Builder.Default
+    private List<OrganizationMembership> memberships = new ArrayList<>();
+
     private LocalDateTime createdAt;
 
     @PrePersist

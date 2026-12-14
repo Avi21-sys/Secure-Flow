@@ -1,13 +1,18 @@
 package com.secureflow.secureflow_backend.dashboard.service;
 
+import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
+import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
 import com.secureflow.secureflow_backend.project.repository.ProjectRepository;
+import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.vulnerability.entity.Severity;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -19,59 +24,54 @@ public class DashboardServiceImpl implements DashboardService {
 
     private final IncidentRepository incidentRepository;
 
+    private final OrganizationMembershipService organizationMembershipService;
+
+    private final ProjectMembershipService projectMembershipService;
 
 
     @Override
     public DashboardResponse getDashboard() {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
+        // Get user's organization IDs
+        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
 
-        long totalProjects =
-                projectRepository.count();
+        // Get user's project IDs
+        List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
 
+        // If user has no project memberships, return empty dashboard
+        if (projectIds.isEmpty()) {
+            return DashboardResponse.builder()
+                    .totalProjects(0L)
+                    .totalVulnerabilities(0L)
+                    .criticalVulnerabilities(0L)
+                    .highVulnerabilities(0L)
+                    .mediumVulnerabilities(0L)
+                    .lowVulnerabilities(0L)
+                    .totalIncidents(0L)
+                    .openIncidents(0L)
+                    .resolvedIncidents(0L)
+                    .riskScore(100.0)
+                    .build();
+        }
 
-        long totalVulnerabilities =
-                vulnerabilityRepository.count();
+        long totalProjects = projectRepository.countByIdIn(projectIds);
 
+        long totalVulnerabilities = vulnerabilityRepository.countByProjectIdIn(projectIds);
 
-        long critical =
-                vulnerabilityRepository.countBySeverity(
-                        Severity.CRITICAL
-                );
+        long critical = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.CRITICAL);
 
+        long high = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.HIGH);
 
-        long high =
-                vulnerabilityRepository.countBySeverity(
-                        Severity.HIGH
-                );
+        long medium = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.MEDIUM);
 
+        long low = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.LOW);
 
-        long medium =
-                vulnerabilityRepository.countBySeverity(
-                        Severity.MEDIUM
-                );
+        long totalIncidents = incidentRepository.countByVulnerabilityProjectIdIn(projectIds);
 
+        long openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.OPEN);
 
-        long low =
-                vulnerabilityRepository.countBySeverity(
-                        Severity.LOW
-                );
-
-
-        long totalIncidents =
-                incidentRepository.count();
-
-
-        long openIncidents =
-                incidentRepository.countByStatus(
-                        IncidentStatus.OPEN
-                );
-
-
-        long resolvedIncidents =
-                incidentRepository.countByStatus(
-                        IncidentStatus.RESOLVED
-                );
-
+        long resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.RESOLVED);
 
 
         double riskScore =
@@ -80,7 +80,6 @@ public class DashboardServiceImpl implements DashboardService {
                         high,
                         medium
                 );
-
 
 
         return DashboardResponse.builder()
@@ -110,9 +109,6 @@ public class DashboardServiceImpl implements DashboardService {
     }
 
 
-
-
-
     private double calculateRiskScore(
             long critical,
             long high,
@@ -128,10 +124,8 @@ public class DashboardServiceImpl implements DashboardService {
                         (medium * 1);
 
 
-
         double score =
                 100 - risk;
-
 
 
         if(score < 0){

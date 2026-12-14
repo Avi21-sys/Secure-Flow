@@ -4,17 +4,25 @@ import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundExcept
 import com.secureflow.secureflow_backend.organization.dto.CreateOrganizationRequest;
 import com.secureflow.secureflow_backend.organization.dto.OrganizationResponse;
 import com.secureflow.secureflow_backend.organization.entity.Organization;
+import com.secureflow.secureflow_backend.organization.entity.OrganizationMembership;
+import com.secureflow.secureflow_backend.organization.entity.OrganizationRole;
 import com.secureflow.secureflow_backend.organization.repository.OrganizationRepository;
+import com.secureflow.secureflow_backend.common.security.SecurityUtils;
+import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
+import com.secureflow.secureflow_backend.user.entity.User;
+import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 
-@Service
+@Service("organizationService")
 @RequiredArgsConstructor
 public class OrganizationServiceImpl implements OrganizationService{
 
     private final OrganizationRepository organizationRepository;
+    private final OrganizationMembershipService organizationMembershipService;
+    private final UserRepository userRepository;
 
     @Override
     public OrganizationResponse createOrganization(CreateOrganizationRequest request) {
@@ -28,13 +36,27 @@ public class OrganizationServiceImpl implements OrganizationService{
                 .build();
 
         Organization savedOrganization = organizationRepository.save(organization);
+
+        // Auto-add creator as owner
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        User currentUser = userRepository.findById(currentUserId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + currentUserId));
+
+        OrganizationMembership ownerMembership = OrganizationMembership.builder()
+                .user(currentUser)
+                .role(OrganizationRole.OWNER)
+                .build();
+
+        organizationMembershipService.addMemberInternal(savedOrganization.getId(), ownerMembership);
+
         return mapToResponse(savedOrganization);
 
     }
 
     @Override
     public List<OrganizationResponse> getAllOrganizations() {
-        return organizationRepository.findAll()
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        return organizationRepository.findByUserId(currentUserId)
                 .stream()
                 .map(this::mapToResponse)
                 .toList();
@@ -44,7 +66,18 @@ public class OrganizationServiceImpl implements OrganizationService{
     public OrganizationResponse getOrganizationById(Long id){
         Organization organization = organizationRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Organization not found with id: " + id));
+
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        if (!organizationMembershipService.isUserMemberOfOrganization(currentUserId, id)) {
+            throw new com.secureflow.secureflow_backend.common.exception.ForbiddenException("You do not have access to this organization");
+        }
+
         return mapToResponse(organization);
+    }
+
+    @Override
+    public boolean isUserMemberOfAnyOrganization(Long userId) {
+        return !organizationMembershipService.getUserOrganizationIds(userId).isEmpty();
     }
 
     private OrganizationResponse mapToResponse(Organization organization) {

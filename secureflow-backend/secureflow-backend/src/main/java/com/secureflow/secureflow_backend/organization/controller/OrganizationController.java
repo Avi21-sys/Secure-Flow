@@ -8,12 +8,13 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/v1/organization")
+@RequestMapping("/api/v1/organizations")
 @RequiredArgsConstructor
 public class OrganizationController {
 
@@ -35,6 +36,7 @@ public class OrganizationController {
     }
 
     @GetMapping
+    @PreAuthorize("@organizationService.isUserMemberOfAnyOrganization(authentication.principal.id)")
     public ResponseEntity<ApiResponse<List<OrganizationResponse>>> getAllOrganizations() {
         List<OrganizationResponse> organizations = organizationService.getAllOrganizations();
         ApiResponse<List<OrganizationResponse>> response = ApiResponse.<List<OrganizationResponse>>builder()
@@ -47,6 +49,7 @@ public class OrganizationController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("@organizationMembershipService.isUserMemberOfOrganization(authentication.principal.id, #id)")
     public ResponseEntity<ApiResponse<OrganizationResponse>> getOrganizationById(
             @PathVariable Long id){
         OrganizationResponse organization = organizationService.getOrganizationById(id);

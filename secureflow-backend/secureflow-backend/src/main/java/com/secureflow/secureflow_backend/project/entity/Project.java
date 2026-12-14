@@ -46,6 +46,14 @@ public class Project {
     @Builder.Default
     private List<Vulnerability> vulnerabilities = new ArrayList<>();
 
+    @OneToMany(
+            mappedBy = "project",
+            cascade = CascadeType.ALL,
+            orphanRemoval = true
+    )
+    @Builder.Default
+    private List<ProjectMembership> memberships = new ArrayList<>();
+
     private LocalDateTime createdAt;
 
     @PrePersist

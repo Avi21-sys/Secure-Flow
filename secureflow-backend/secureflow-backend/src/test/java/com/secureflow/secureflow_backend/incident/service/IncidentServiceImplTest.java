@@ -3,11 +3,13 @@ package com.secureflow.secureflow_backend.incident.service;
 import com.secureflow.secureflow_backend.audit.service.AuditService;
 import com.secureflow.secureflow_backend.common.dto.PagedResponse;
 import com.secureflow.secureflow_backend.common.exception.InvalidRequestException;
+import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.incident.dto.IncidentResponse;
 import com.secureflow.secureflow_backend.incident.entity.Incident;
 import com.secureflow.secureflow_backend.incident.entity.IncidentSeverity;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
+import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import com.secureflow.secureflow_backend.vulnerability.entity.Vulnerability;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.*;
 import org.springframework.data.jpa.domain.Specification;
@@ -43,6 +46,9 @@ class IncidentServiceImplTest {
     @Mock
     private AuditService auditService;
 
+    @Mock
+    private ProjectMembershipService projectMembershipService;
+
     @InjectMocks
     private IncidentServiceImpl incidentService;
 
@@ -65,6 +71,16 @@ class IncidentServiceImplTest {
                 .vulnerability(vulnerability)
                 .createdAt(LocalDateTime.of(2026, 1, 15, 10, 30))
                 .build();
+
+        // Mock project membership service (lenient to avoid UnnecessaryStubbing errors)
+        lenient().when(projectMembershipService.isUserMemberOfProject(anyLong(), anyLong())).thenReturn(true);
+    }
+
+    private void withMockedSecurity(Runnable testCode) {
+        try (MockedStatic<SecurityUtils> securityUtilsMock = mockStatic(SecurityUtils.class)) {
+            securityUtilsMock.when(SecurityUtils::getCurrentUserId).thenReturn(1L);
+            testCode.run();
+        }
     }
 
     @Test
@@ -80,29 +96,31 @@ class IncidentServiceImplTest {
                 any(Pageable.class)
         )).thenReturn(pageResult);
 
-        PagedResponse<IncidentResponse> result =
-                incidentService.getIncidents(
-                        0, 10, "createdAt", "desc",
-                        null, null, null, null
-                );
+        withMockedSecurity(() -> {
+            PagedResponse<IncidentResponse> result =
+                    incidentService.getIncidents(
+                            0, 10, "createdAt", "desc",
+                            null, null, null, null
+                    );
 
-        assertEquals(0, result.getPage());
-        assertEquals(10, result.getSize());
-        assertEquals(21, result.getTotalElements());
-        assertEquals(3, result.getTotalPages());
-        assertTrue(result.isFirst());
-        assertFalse(result.isLast());
-        assertEquals(1, result.getContent().size());
+            assertEquals(0, result.getPage());
+            assertEquals(10, result.getSize());
+            assertEquals(21, result.getTotalElements());
+            assertEquals(3, result.getTotalPages());
+            assertTrue(result.isFirst());
+            assertFalse(result.isLast());
+            assertEquals(1, result.getContent().size());
 
-        IncidentResponse response = result.getContent().get(0);
-        assertEquals(1L, response.getId());
-        assertEquals("Production security incident", response.getTitle());
-        assertEquals(IncidentSeverity.P2_HIGH, response.getSeverity());
-        assertEquals(IncidentStatus.OPEN, response.getStatus());
-        assertEquals(10L, response.getVulnerabilityId());
-        assertEquals("SQL Injection", response.getVulnerabilityTitle());
-        assertNull(response.getAssignedUserId());
-        assertNull(response.getAssignedUserName());
+            IncidentResponse response = result.getContent().get(0);
+            assertEquals(1L, response.getId());
+            assertEquals("Production security incident", response.getTitle());
+            assertEquals(IncidentSeverity.P2_HIGH, response.getSeverity());
+            assertEquals(IncidentStatus.OPEN, response.getStatus());
+            assertEquals(10L, response.getVulnerabilityId());
+            assertEquals("SQL Injection", response.getVulnerabilityTitle());
+            assertNull(response.getAssignedUserId());
+            assertNull(response.getAssignedUserName());
+        });
     }
 
     @Test
@@ -118,27 +136,29 @@ class IncidentServiceImplTest {
                 any(Pageable.class)
         )).thenReturn(pageResult);
 
-        incidentService.getIncidents(
-                2, 5, "title", "asc",
-                null, null, null, null
-        );
+        withMockedSecurity(() -> {
+            incidentService.getIncidents(
+                    2, 5, "title", "asc",
+                    null, null, null, null
+            );
 
-        ArgumentCaptor<Pageable> captor =
-                ArgumentCaptor.forClass(Pageable.class);
+            ArgumentCaptor<Pageable> captor =
+                    ArgumentCaptor.forClass(Pageable.class);
 
-        verify(incidentRepository).findAll(
-                any(Specification.class),
-                captor.capture()
-        );
+            verify(incidentRepository).findAll(
+                    any(Specification.class),
+                    captor.capture()
+            );
 
-        Pageable pageable = captor.getValue();
+            Pageable pageable = captor.getValue();
 
-        assertEquals(2, pageable.getPageNumber());
-        assertEquals(5, pageable.getPageSize());
-        assertEquals(
-                Sort.Direction.ASC,
-                pageable.getSort().getOrderFor("title").getDirection()
-        );
+            assertEquals(2, pageable.getPageNumber());
+            assertEquals(5, pageable.getPageSize());
+            assertEquals(
+                    Sort.Direction.ASC,
+                    pageable.getSort().getOrderFor("title").getDirection()
+            );
+        });
     }
 
     @Test
@@ -148,62 +168,70 @@ class IncidentServiceImplTest {
                 any(Pageable.class)
         )).thenReturn(new PageImpl<>(List.of()));
 
-        incidentService.getIncidents(
-                0, 10, "password", "desc",
-                null, null, null, null
-        );
+        withMockedSecurity(() -> {
+            incidentService.getIncidents(
+                    0, 10, "password", "desc",
+                    null, null, null, null
+            );
 
-        ArgumentCaptor<Pageable> captor =
-                ArgumentCaptor.forClass(Pageable.class);
+            ArgumentCaptor<Pageable> captor =
+                    ArgumentCaptor.forClass(Pageable.class);
 
-        verify(incidentRepository).findAll(
-                any(Specification.class),
-                captor.capture()
-        );
+            verify(incidentRepository).findAll(
+                    any(Specification.class),
+                    captor.capture()
+            );
 
-        Sort sort = captor.getValue().getSort();
+            Sort sort = captor.getValue().getSort();
 
-        assertNotNull(sort.getOrderFor("createdAt"));
-        assertNull(sort.getOrderFor("password"));
+            assertNotNull(sort.getOrderFor("createdAt"));
+            assertNull(sort.getOrderFor("password"));
+        });
     }
 
     @Test
     void getIncidents_shouldRejectNegativePage() {
-        assertThrows(
-                InvalidRequestException.class,
-                () -> incidentService.getIncidents(
-                        -1, 10, "createdAt", "desc",
-                        null, null, null, null
-                )
-        );
+        withMockedSecurity(() -> {
+            assertThrows(
+                    InvalidRequestException.class,
+                    () -> incidentService.getIncidents(
+                            -1, 10, "createdAt", "desc",
+                            null, null, null, null
+                    )
+            );
 
-        verifyNoInteractions(incidentRepository);
+            verifyNoInteractions(incidentRepository);
+        });
     }
 
     @Test
     void getIncidents_shouldRejectPageSizeAbove100() {
-        assertThrows(
-                InvalidRequestException.class,
-                () -> incidentService.getIncidents(
-                        0, 101, "createdAt", "desc",
-                        null, null, null, null
-                )
-        );
+        withMockedSecurity(() -> {
+            assertThrows(
+                    InvalidRequestException.class,
+                    () -> incidentService.getIncidents(
+                            0, 101, "createdAt", "desc",
+                            null, null, null, null
+                    )
+            );
 
-        verifyNoInteractions(incidentRepository);
+            verifyNoInteractions(incidentRepository);
+        });
     }
 
     @Test
     void getIncidents_shouldRejectInvalidSortDirection() {
-        assertThrows(
-                InvalidRequestException.class,
-                () -> incidentService.getIncidents(
-                        0, 10, "createdAt", "sideways",
-                        null, null, null, null
-                )
-        );
+        withMockedSecurity(() -> {
+            assertThrows(
+                    InvalidRequestException.class,
+                    () -> incidentService.getIncidents(
+                            0, 10, "createdAt", "sideways",
+                            null, null, null, null
+                    )
+            );
 
-        verifyNoInteractions(incidentRepository);
+            verifyNoInteractions(incidentRepository);
+        });
     }
 
     @Test
@@ -213,19 +241,21 @@ class IncidentServiceImplTest {
                 any(Pageable.class)
         )).thenReturn(new PageImpl<>(List.of()));
 
-        assertDoesNotThrow(() ->
-                incidentService.getIncidents(
-                        0, 10, "createdAt", "desc",
-                        IncidentStatus.OPEN,
-                        IncidentSeverity.P2_HIGH,
-                        10L,
-                        20L
-                )
-        );
+        withMockedSecurity(() -> {
+            assertDoesNotThrow(() ->
+                    incidentService.getIncidents(
+                            0, 10, "createdAt", "desc",
+                            IncidentStatus.OPEN,
+                            IncidentSeverity.P2_HIGH,
+                            10L,
+                            20L
+                    )
+            );
 
-        verify(incidentRepository).findAll(
-                any(Specification.class),
-                any(Pageable.class)
-        );
+            verify(incidentRepository).findAll(
+                    any(Specification.class),
+                    any(Pageable.class)
+            );
+        });
     }
 }

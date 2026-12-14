@@ -8,18 +8,20 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/v1/project")
+@RequestMapping("/api/v1/projects")
 @RequiredArgsConstructor
 public class ProjectController {
 
     private final ProjectService projectService;
 
     @PostMapping
+    @PreAuthorize("@organizationMembershipService.isUserMemberOfOrganization(authentication.principal.id, #request.organizationId)")
     public ResponseEntity<ApiResponse<ProjectResponse>> createProject(
             @Valid @RequestBody CreateProjectRequest request
     ) {
@@ -35,6 +37,7 @@ public class ProjectController {
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('DEVELOPER')")
     public ResponseEntity<ApiResponse<List<ProjectResponse>>> getAllProjects() {
 
         List<ProjectResponse> projects = projectService.getAllProjects();
@@ -48,6 +51,7 @@ public class ProjectController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("@projectMembershipService.isUserMemberOfProject(authentication.principal.id, #id)")
     public ResponseEntity<ApiResponse<ProjectResponse>> getProjectById(
             @PathVariable Long id
     ) {
@@ -62,6 +66,7 @@ public class ProjectController {
     }
 
     @GetMapping("/organization/{organizationId}")
+    @PreAuthorize("@organizationMembershipService.isUserMemberOfOrganization(authentication.principal.id, #organizationId)")
     public ResponseEntity<ApiResponse<List<ProjectResponse>>> getProjectsByOrganization(
             @PathVariable Long organizationId
     ) {

@@ -1,10 +1,13 @@
 package com.secureflow.secureflow_backend.report.service;
 
+import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
+import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
 import com.secureflow.secureflow_backend.project.entity.Project;
 import com.secureflow.secureflow_backend.project.repository.ProjectRepository;
+import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.report.dto.ReportResponse;
 import com.secureflow.secureflow_backend.vulnerability.entity.Severity;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
@@ -23,8 +26,11 @@ public class ReportServiceImpl implements ReportService{
 
     private final IncidentRepository incidentRepository;
 
+    private final ProjectMembershipService projectMembershipService;
+
     @Override
     public ReportResponse generateSecurityReport(Long projectId) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() ->
@@ -32,6 +38,10 @@ public class ReportServiceImpl implements ReportService{
                                 "Project not found with id: " + projectId
                         )
                 );
+
+        if (!projectMembershipService.isUserMemberOfProject(currentUserId, projectId)) {
+            throw new ForbiddenException("You do not have access to this project's reports");
+        }
 
         long totalVulnerabilities =
                 vulnerabilityRepository.countByProjectId(projectId);

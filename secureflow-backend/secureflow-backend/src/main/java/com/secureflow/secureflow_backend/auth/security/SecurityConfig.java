@@ -60,13 +60,15 @@ public class SecurityConfig {
                         // Public endpoints
                         .requestMatchers(
                                 "/api/v1/auth/**",
-                                "/api/v1/organization/**",
-                                "/api/v1/project/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/v3/api-docs/**"
                         )
                         .permitAll()
+
+                        // Organization and Project endpoints require authentication
+                        .requestMatchers("/api/v1/organizations/**").authenticated()
+                        .requestMatchers("/api/v1/projects/**").authenticated()
 
 
 // Vulnerability Comment APIs - specific rules first

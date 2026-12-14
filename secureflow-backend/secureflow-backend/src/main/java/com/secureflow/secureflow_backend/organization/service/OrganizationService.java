@@ -12,4 +12,6 @@ public interface OrganizationService {
     List<OrganizationResponse> getAllOrganizations();
 
     OrganizationResponse getOrganizationById(Long id);
+
+    boolean isUserMemberOfAnyOrganization(Long userId);
 }
