@@ -6,8 +6,12 @@ import com.secureflow.secureflow_backend.audit.entity.AuditAction;
 import com.secureflow.secureflow_backend.audit.entity.AuditLog;
 import com.secureflow.secureflow_backend.audit.repository.AuditRepository;
 import com.secureflow.secureflow_backend.audit.specification.AuditSpecification;
+import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
+import com.secureflow.secureflow_backend.organization.entity.OrganizationMembership;
 import com.secureflow.secureflow_backend.common.exception.InvalidRequestException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.common.util.PaginationUtils;
 import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
@@ -56,9 +60,27 @@ public class AuditServiceImpl implements AuditService{
     }
 
     @Override
-    public List<AuditResponse> getAllAudits(){
+    @Transactional(readOnly = true)
+    public List<AuditResponse> getAllAudits() {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
 
-        return auditRepository.findAll().stream()
+        if (orgIds.isEmpty()) {
+            throw new ForbiddenException("You do not have access to audit logs");
+        }
+
+        // Scope all audits to the caller's authorized organizations
+        var specification = AuditSpecification.filter(null, null, null, null, null);
+        specification = specification.and((root, query, criteriaBuilder) -> {
+            query.distinct(true);
+            Subquery<Long> subquery = query.subquery(Long.class);
+            Root<OrganizationMembership> om = subquery.from(OrganizationMembership.class);
+            subquery.select(om.get("user").get("id"))
+                    .where(criteriaBuilder.in(om.get("organization").get("id")).value(orgIds));
+            return criteriaBuilder.in(root.join("user").get("id")).value(subquery);
+        });
+
+        return auditRepository.findAll(specification).stream()
                 .map(this::mapToResponse)
                 .toList();
     }
@@ -103,6 +125,21 @@ public class AuditServiceImpl implements AuditService{
                 Sort.by(direction, validSortBy)
         );
 
+        // Filter by user's organization memberships
+        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
+        if (orgIds.isEmpty()) {
+            // User has no organization memberships, return empty results
+            return PagedResponse.<AuditResponse>builder()
+                    .content(List.of())
+                    .page(0)
+                    .size(validSize)
+                    .totalElements(0)
+                    .totalPages(0)
+                    .first(true)
+                    .last(true)
+                    .build();
+        }
+
         var specification = AuditSpecification.filter(
                 action,
                 entityName,
@@ -111,17 +148,23 @@ public class AuditServiceImpl implements AuditService{
                 endDate
         );
 
-        // Filter by user's organization memberships
-        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
-        if (!orgIds.isEmpty()) {
-            specification = specification.and((root, query, criteriaBuilder) ->
-                    root.join("user").join("organizationMemberships").get("organization").get("id").in(orgIds)
-            );
-        } else {
-            // User has no organization memberships, return empty results
-            specification = specification.and((root, query, criteriaBuilder) ->
-                    criteriaBuilder.disjunction()
-            );
+        // Scope to user's authorized organizations
+        specification = specification.and((root, query, criteriaBuilder) -> {
+            query.distinct(true);
+            Subquery<Long> subquery = query.subquery(Long.class);
+            Root<OrganizationMembership> om = subquery.from(OrganizationMembership.class);
+            subquery.select(om.get("user").get("id"))
+                    .where(criteriaBuilder.in(om.get("organization").get("id")).value(orgIds));
+            return criteriaBuilder.in(root.join("user").get("id")).value(subquery);
+        });
+
+        // If userId is provided, validate access
+        if (userId != null) {
+            List<Long> targetUserOrgIds = organizationMembershipService.getUserOrganizationIds(userId);
+            boolean hasCommonOrg = targetUserOrgIds.stream().anyMatch(orgIds::contains);
+            if (!hasCommonOrg) {
+                throw new ForbiddenException("You do not have access to audit logs for this user");
+            }
         }
 
         Page<AuditLog> auditPage =
@@ -144,11 +187,16 @@ public class AuditServiceImpl implements AuditService{
     }
 
     @Override
-    public List<AuditResponse> getUserAudits(Long userId){
+    @Transactional(readOnly = true)
+    public List<AuditResponse> getUserAudits(Long userId) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        List<Long> currentOrgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
+        List<Long> targetOrgIds = organizationMembershipService.getUserOrganizationIds(userId);
 
-        User user = userRepository.findById(userId)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("User not found with id: " + userId));
+        boolean hasCommonOrg = targetOrgIds.stream().anyMatch(currentOrgIds::contains);
+        if (!hasCommonOrg) {
+            throw new ForbiddenException("You do not have access to audit logs for this user");
+        }
 
         return auditRepository.findByUserId(userId).stream()
                 .map(this::mapToResponse)
@@ -156,9 +204,28 @@ public class AuditServiceImpl implements AuditService{
     }
 
     @Override
-    public List<AuditResponse> getEntityAudits(String entityName){
+    @Transactional(readOnly = true)
+    public List<AuditResponse> getEntityAudits(String entityName) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
 
-        return auditRepository.findByEntityName(entityName).stream()
+        if (orgIds.isEmpty()) {
+            throw new ForbiddenException("You do not have access to entity audit logs");
+        }
+
+        // Scope entity audits to the caller's authorized organizations by joining
+        // through the user's organization memberships. AuditLog -> User -> OrganizationMembership -> Organization
+        var specification = AuditSpecification.filter(null, entityName, null, null, null);
+        specification = specification.and((root, query, criteriaBuilder) -> {
+            query.distinct(true);
+            Subquery<Long> subquery = query.subquery(Long.class);
+            Root<OrganizationMembership> om = subquery.from(OrganizationMembership.class);
+            subquery.select(om.get("user").get("id"))
+                    .where(criteriaBuilder.in(om.get("organization").get("id")).value(orgIds));
+            return criteriaBuilder.in(root.join("user").get("id")).value(subquery);
+        });
+
+        return auditRepository.findAll(specification).stream()
                 .map(this::mapToResponse)
                 .toList();
     }
