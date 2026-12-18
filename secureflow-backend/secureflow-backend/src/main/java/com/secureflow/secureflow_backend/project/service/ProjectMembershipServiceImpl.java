@@ -3,6 +3,8 @@ package com.secureflow.secureflow_backend.project.service;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
 import com.secureflow.secureflow_backend.common.exception.ConflictException;
 import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
 import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
 import com.secureflow.secureflow_backend.project.dto.AddProjectMemberRequest;
 import com.secureflow.secureflow_backend.project.dto.ProjectMembershipResponse;
@@ -19,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service("projectMembershipService")
@@ -29,6 +32,7 @@ public class ProjectMembershipServiceImpl implements ProjectMembershipService {
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
     private final OrganizationMembershipService organizationMembershipService;
+    private final NotificationService notificationService;
 
     @Override
     @Transactional
@@ -61,6 +65,19 @@ public class ProjectMembershipServiceImpl implements ProjectMembershipService {
                 .build();
 
         ProjectMembership saved = membershipRepository.save(membership);
+
+        // Send project member added notification (exclude self-addition)
+        if (!request.getUserId().equals(currentUserId)) {
+            String message = String.format("You have been added to project: %s", project.getName());
+            notificationService.createNotification(
+                    request.getUserId(),
+                    message,
+                    NotificationType.PROJECT_MEMBER_ADDED,
+                    projectId,
+                    "PROJECT"
+            );
+        }
+
         return mapToResponse(saved);
     }
 
@@ -174,6 +191,16 @@ public class ProjectMembershipServiceImpl implements ProjectMembershipService {
     public boolean isUserOwnerOfProject(Long userId, Long projectId) {
         return membershipRepository.findByUserIdAndProjectIdAndRoleIn(userId, projectId,
                 List.of(ProjectRole.OWNER)).isPresent();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<Long> getProjectOwnerAndAdminUserIds(Long projectId) {
+        List<ProjectMembership> members = membershipRepository.findByProjectId(projectId);
+        return members.stream()
+                .filter(m -> m.getRole() == ProjectRole.OWNER || m.getRole() == ProjectRole.ADMIN)
+                .map(m -> m.getUser().getId())
+                .collect(Collectors.toSet());
     }
 
     private void validateProjectMemberAccess(Long userId, Long projectId) {

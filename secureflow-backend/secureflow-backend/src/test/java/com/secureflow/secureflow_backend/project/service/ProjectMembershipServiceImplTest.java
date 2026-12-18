@@ -4,6 +4,8 @@ import com.secureflow.secureflow_backend.common.exception.ConflictException;
 import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
 import com.secureflow.secureflow_backend.organization.entity.Organization;
 import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
 import com.secureflow.secureflow_backend.project.dto.AddProjectMemberRequest;
@@ -48,6 +50,9 @@ class ProjectMembershipServiceImplTest {
 
     @Mock
     private OrganizationMembershipService organizationMembershipService;
+
+    @Mock
+    private NotificationService notificationService;
 
     @InjectMocks
     private ProjectMembershipServiceImpl projectMembershipService;
@@ -365,5 +370,90 @@ class ProjectMembershipServiceImplTest {
         withMockedSecurity(1L, () -> {
             assertFalse(projectMembershipService.isUserOwnerOfProject(1L, 10L));
         });
+    }
+
+    // ==================== NOTIFICATION TESTS ====================
+
+    @Test
+    void addMember_createsNotificationForAddedMember() {
+        lenient().when(membershipRepository.findByUserIdAndProjectIdAndRoleIn(eq(3L), eq(10L), anyList()))
+                .thenReturn(Optional.of(new ProjectMembership())); // current user is OWNER
+
+        AddProjectMemberRequest request = AddProjectMemberRequest.builder()
+                .userId(1L)
+                .role(ProjectRole.DEVELOPER)
+                .build();
+
+        withMockedSecurity(3L, () -> { // ownerUser.id = 3L adds user (1L)
+            projectMembershipService.addMember(10L, request, 3L);
+        });
+
+        verify(notificationService).createNotification(
+                eq(1L),
+                eq("You have been added to project: Test Project"),
+                eq(NotificationType.PROJECT_MEMBER_ADDED),
+                eq(10L),
+                eq("PROJECT")
+        );
+    }
+
+    @Test
+    void addMember_selfAddition_doesNotCreateNotification() {
+        lenient().when(membershipRepository.findByUserIdAndProjectIdAndRoleIn(eq(3L), eq(10L), anyList()))
+                .thenReturn(Optional.of(new ProjectMembership())); // current user is OWNER
+        lenient().when(userRepository.findById(3L)).thenReturn(Optional.of(ownerUser));
+
+        AddProjectMemberRequest request = AddProjectMemberRequest.builder()
+                .userId(3L) // Adding self
+                .role(ProjectRole.ADMIN)
+                .build();
+
+        withMockedSecurity(3L, () -> { // ownerUser adds themselves
+            projectMembershipService.addMember(10L, request, 3L);
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
+    }
+
+    @Test
+    void addMember_duplicateMembership_throwsConflictAndNoNotification() {
+        lenient().when(membershipRepository.existsByUserIdAndProjectId(anyLong(), anyLong())).thenReturn(true);
+        lenient().when(membershipRepository.findByUserIdAndProjectIdAndRoleIn(eq(3L), eq(10L), anyList()))
+                .thenReturn(Optional.of(new ProjectMembership())); // current user is OWNER
+
+        AddProjectMemberRequest request = AddProjectMemberRequest.builder()
+                .userId(1L)
+                .role(ProjectRole.DEVELOPER)
+                .build();
+
+        withMockedSecurity(3L, () -> {
+            assertThrows(ConflictException.class, () ->
+                    projectMembershipService.addMember(10L, request, 3L)
+            );
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
+    }
+
+    @Test
+    void addMemberInternal_createsNoNotification() {
+        ProjectMembership membership = ProjectMembership.builder()
+                .user(user)
+                .role(ProjectRole.DEVELOPER)
+                .build();
+
+        lenient().when(membershipRepository.existsByUserIdAndProjectId(anyLong(), anyLong())).thenReturn(false);
+
+        withMockedSecurity(3L, () -> {
+            projectMembershipService.addMemberInternal(10L, membership);
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
     }
 }

@@ -4,6 +4,8 @@ import com.secureflow.secureflow_backend.common.exception.ConflictException;
 import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
 import com.secureflow.secureflow_backend.organization.dto.AddOrganizationMemberRequest;
 import com.secureflow.secureflow_backend.organization.dto.OrganizationMembershipResponse;
 import com.secureflow.secureflow_backend.organization.dto.UpdateOrganizationMemberRequest;
@@ -43,6 +45,9 @@ class OrganizationMembershipServiceImplTest {
 
     @Mock
     private UserRepository userRepository;
+
+    @Mock
+    private NotificationService notificationService;
 
     @InjectMocks
     private OrganizationMembershipServiceImpl organizationMembershipService;
@@ -335,5 +340,106 @@ class OrganizationMembershipServiceImplTest {
         withMockedSecurity(1L, () -> {
             assertFalse(organizationMembershipService.isUserOwnerOfOrganization(1L, 20L));
         });
+    }
+
+    // ==================== NOTIFICATION TESTS ====================
+
+    @Test
+    void addMember_createsNotificationForAddedMember() {
+        OrganizationMembership savedMembership = OrganizationMembership.builder()
+                .user(user)
+                .organization(organization)
+                .role(OrganizationRole.MEMBER)
+                .joinedAt(LocalDateTime.now())
+                .build();
+
+        lenient().when(membershipRepository.findByUserIdAndOrganizationIdAndRoleIn(eq(3L), eq(20L), anyList()))
+                .thenReturn(Optional.of(new OrganizationMembership())); // current user is OWNER
+        lenient().when(membershipRepository.save(any())).thenReturn(savedMembership);
+
+        AddOrganizationMemberRequest request = AddOrganizationMemberRequest.builder()
+                .userId(1L)
+                .role(OrganizationRole.MEMBER)
+                .build();
+
+        withMockedSecurity(3L, () -> { // ownerUser.id = 3L adds user (1L)
+            organizationMembershipService.addMember(20L, request, 3L);
+        });
+
+        verify(notificationService).createNotification(
+                eq(1L),
+                eq("You have been added to organization: Test Organization"),
+                eq(NotificationType.ORGANIZATION_MEMBER_ADDED),
+                eq(20L),
+                eq("ORGANIZATION")
+        );
+    }
+
+    @Test
+    void addMember_selfAddition_doesNotCreateNotification() {
+        OrganizationMembership savedMembership = OrganizationMembership.builder()
+                .user(ownerUser)
+                .organization(organization)
+                .role(OrganizationRole.ADMIN)
+                .joinedAt(LocalDateTime.now())
+                .build();
+
+        lenient().when(membershipRepository.findByUserIdAndOrganizationIdAndRoleIn(eq(3L), eq(20L), anyList()))
+                .thenReturn(Optional.of(new OrganizationMembership())); // current user is OWNER
+        lenient().when(userRepository.findById(3L)).thenReturn(Optional.of(ownerUser));
+        lenient().when(membershipRepository.save(any())).thenReturn(savedMembership);
+
+        AddOrganizationMemberRequest request = AddOrganizationMemberRequest.builder()
+                .userId(3L) // Adding self
+                .role(OrganizationRole.ADMIN)
+                .build();
+
+        withMockedSecurity(3L, () -> { // ownerUser adds themselves
+            organizationMembershipService.addMember(20L, request, 3L);
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
+    }
+
+    @Test
+    void addMember_duplicateMembership_throwsConflictAndNoNotification() {
+        lenient().when(membershipRepository.existsByUserIdAndOrganizationId(anyLong(), anyLong())).thenReturn(true);
+        lenient().when(membershipRepository.findByUserIdAndOrganizationIdAndRoleIn(eq(3L), eq(20L), anyList()))
+                .thenReturn(Optional.of(new OrganizationMembership())); // current user is OWNER
+
+        AddOrganizationMemberRequest request = AddOrganizationMemberRequest.builder()
+                .userId(1L)
+                .role(OrganizationRole.MEMBER)
+                .build();
+
+        withMockedSecurity(3L, () -> {
+            assertThrows(ConflictException.class, () ->
+                    organizationMembershipService.addMember(20L, request, 3L)
+            );
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
+    }
+
+    @Test
+    void addMemberInternal_createsNoNotification() {
+        OrganizationMembership membership = OrganizationMembership.builder()
+                .user(user)
+                .role(OrganizationRole.MEMBER)
+                .build();
+
+        lenient().when(membershipRepository.existsByUserIdAndOrganizationId(anyLong(), anyLong())).thenReturn(false);
+
+        withMockedSecurity(3L, () -> {
+            organizationMembershipService.addMemberInternal(20L, membership);
+        });
+
+        verify(notificationService, never()).createNotification(
+                anyLong(), anyString(), any(), anyLong(), anyString()
+        );
     }
 }

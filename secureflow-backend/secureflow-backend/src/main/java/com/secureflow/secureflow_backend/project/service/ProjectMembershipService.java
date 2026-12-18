@@ -4,8 +4,10 @@ import com.secureflow.secureflow_backend.project.dto.AddProjectMemberRequest;
 import com.secureflow.secureflow_backend.project.dto.ProjectMembershipResponse;
 import com.secureflow.secureflow_backend.project.dto.UpdateProjectMemberRequest;
 import com.secureflow.secureflow_backend.project.entity.ProjectMembership;
+import com.secureflow.secureflow_backend.project.entity.ProjectRole;
 
 import java.util.List;
+import java.util.Set;
 
 public interface ProjectMembershipService {
 
@@ -28,4 +30,10 @@ public interface ProjectMembershipService {
     boolean isUserAdminOfProject(Long userId, Long projectId);
 
     boolean isUserOwnerOfProject(Long userId, Long projectId);
+
+    /**
+     * Get user IDs of project members with OWNER or ADMIN role.
+     * Used for vulnerability status change notifications.
+     */
+    Set<Long> getProjectOwnerAndAdminUserIds(Long projectId);
 }

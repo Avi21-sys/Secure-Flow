@@ -36,6 +36,11 @@ public class Notification {
 
     private LocalDateTime createdAt;
 
+    // Optional reference to related entity (vulnerability, incident, comment, project)
+    private Long relatedEntityId;
+
+    private String relatedEntityType;
+
     @PrePersist
     public void onCreate() {
         createdAt = LocalDateTime.now();

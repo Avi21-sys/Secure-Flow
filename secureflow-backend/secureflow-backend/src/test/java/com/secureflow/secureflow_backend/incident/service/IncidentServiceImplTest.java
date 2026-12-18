@@ -4,12 +4,19 @@ import com.secureflow.secureflow_backend.audit.service.AuditService;
 import com.secureflow.secureflow_backend.common.dto.PagedResponse;
 import com.secureflow.secureflow_backend.common.exception.InvalidRequestException;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
+import com.secureflow.secureflow_backend.incident.dto.CreateIncidentRequest;
 import com.secureflow.secureflow_backend.incident.dto.IncidentResponse;
 import com.secureflow.secureflow_backend.incident.entity.Incident;
 import com.secureflow.secureflow_backend.incident.entity.IncidentSeverity;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
+import com.secureflow.secureflow_backend.project.entity.Project;
+import com.secureflow.secureflow_backend.project.entity.ProjectRole;
 import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
+import com.secureflow.secureflow_backend.user.entity.Role;
+import com.secureflow.secureflow_backend.user.entity.User;
 import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import com.secureflow.secureflow_backend.vulnerability.entity.Vulnerability;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
@@ -26,9 +33,10 @@ import org.springframework.data.jpa.domain.Specification;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -49,17 +57,66 @@ class IncidentServiceImplTest {
     @Mock
     private ProjectMembershipService projectMembershipService;
 
+    @Mock
+    private NotificationService notificationService;
+
     @InjectMocks
     private IncidentServiceImpl incidentService;
 
     private Vulnerability vulnerability;
     private Incident incident;
+    private User currentUser;
+    private User incidentAssignee;
+    private User vulnerabilityAssignee;
+    private User projectOwner;
 
     @BeforeEach
     void setUp() {
+        currentUser = User.builder()
+                .id(1L)
+                .name("Current User")
+                .email("current@test.com")
+                .password("password")
+                .role(Role.DEVELOPER)
+                .enabled(true)
+                .build();
+
+        incidentAssignee = User.builder()
+                .id(2L)
+                .name("Incident Assignee")
+                .email("incident@test.com")
+                .password("password")
+                .role(Role.DEVELOPER)
+                .enabled(true)
+                .build();
+
+        vulnerabilityAssignee = User.builder()
+                .id(3L)
+                .name("Vulnerability Assignee")
+                .email("vuln@test.com")
+                .password("password")
+                .role(Role.DEVELOPER)
+                .enabled(true)
+                .build();
+
+        projectOwner = User.builder()
+                .id(4L)
+                .name("Project Owner")
+                .email("owner@test.com")
+                .password("password")
+                .role(Role.DEVELOPER)
+                .enabled(true)
+                .build();
+
+        Project project = Project.builder()
+                .id(10L)
+                .name("Test Project")
+                .build();
+
         vulnerability = Vulnerability.builder()
                 .id(10L)
                 .title("SQL Injection")
+                .project(project)
                 .build();
 
         incident = Incident.builder()
@@ -74,6 +131,11 @@ class IncidentServiceImplTest {
 
         // Mock project membership service (lenient to avoid UnnecessaryStubbing errors)
         lenient().when(projectMembershipService.isUserMemberOfProject(anyLong(), anyLong())).thenReturn(true);
+        lenient().when(projectMembershipService.getProjectOwnerAndAdminUserIds(anyLong())).thenReturn(Set.of());
+        lenient().when(userRepository.findById(1L)).thenReturn(java.util.Optional.of(currentUser));
+        lenient().when(userRepository.findById(2L)).thenReturn(java.util.Optional.of(incidentAssignee));
+        lenient().when(userRepository.findById(3L)).thenReturn(java.util.Optional.of(vulnerabilityAssignee));
+        lenient().when(userRepository.findById(4L)).thenReturn(java.util.Optional.of(projectOwner));
     }
 
     private void withMockedSecurity(Runnable testCode) {
@@ -255,6 +317,191 @@ class IncidentServiceImplTest {
             verify(incidentRepository).findAll(
                     any(Specification.class),
                     any(Pageable.class)
+            );
+        });
+    }
+
+    // ==================== INCIDENT CREATION NOTIFICATION TESTS ====================
+
+    private CreateIncidentRequest createIncidentRequest(Long assignedToId) {
+        return CreateIncidentRequest.builder()
+                .title("Test Incident")
+                .description("Test Description")
+                .severity(IncidentSeverity.P2_HIGH)
+                .vulnerabilityId(10L)
+                .assignedToId(assignedToId)
+                .build();
+    }
+
+    @Test
+    void createIncident_withAssignee_notifiesIncidentAssignee() {
+        CreateIncidentRequest request = createIncidentRequest(2L);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(userRepository.findById(2L)).thenReturn(java.util.Optional.of(incidentAssignee));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            verify(notificationService).createNotification(
+                    eq(2L),
+                    eq("Incident 'Test Incident' created for vulnerability: SQL Injection"),
+                    eq(NotificationType.INCIDENT_CREATED),
+                    eq(1L),
+                    eq("INCIDENT")
+            );
+        });
+    }
+
+    @Test
+    void createIncident_withoutAssignee_notifiesVulnerabilityAssigneeAndOwners() {
+        vulnerability.setAssignedTo(vulnerabilityAssignee);
+        when(projectMembershipService.getProjectOwnerAndAdminUserIds(10L)).thenReturn(Set.of(4L));
+
+        CreateIncidentRequest request = createIncidentRequest(null);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            // Should notify vulnerability assignee and project owner
+            verify(notificationService).createNotification(
+                    eq(3L), anyString(), eq(NotificationType.INCIDENT_CREATED), eq(1L), eq("INCIDENT")
+            );
+            verify(notificationService).createNotification(
+                    eq(4L), anyString(), eq(NotificationType.INCIDENT_CREATED), eq(1L), eq("INCIDENT")
+            );
+        });
+    }
+
+    @Test
+    void createIncident_notifiesProjectOwnersAndAdmins() {
+        when(projectMembershipService.getProjectOwnerAndAdminUserIds(10L)).thenReturn(Set.of(4L));
+
+        CreateIncidentRequest request = createIncidentRequest(null);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            verify(notificationService).createNotification(
+                    eq(4L), anyString(), eq(NotificationType.INCIDENT_CREATED), eq(1L), eq("INCIDENT")
+            );
+        });
+    }
+
+    @Test
+    void createIncident_excludesActor() {
+        // Actor is also the incident assignee
+        CreateIncidentRequest request = createIncidentRequest(1L);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(userRepository.findById(1L)).thenReturn(java.util.Optional.of(currentUser));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            verify(notificationService, never()).createNotification(
+                    eq(1L), anyString(), eq(NotificationType.INCIDENT_CREATED), anyLong(), anyString()
+            );
+        });
+    }
+
+    @Test
+    void createIncident_deduplicatesRecipients() {
+        // Incident assignee is also a project admin
+        when(projectMembershipService.getProjectOwnerAndAdminUserIds(10L)).thenReturn(Set.of(2L));
+
+        CreateIncidentRequest request = createIncidentRequest(2L);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(userRepository.findById(2L)).thenReturn(java.util.Optional.of(incidentAssignee));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            // Should only be called once despite qualifying as both assignee and admin
+            verify(notificationService, times(1)).createNotification(
+                    eq(2L), anyString(), eq(NotificationType.INCIDENT_CREATED), anyLong(), anyString()
+            );
+        });
+    }
+
+    @Test
+    void createIncident_handlesNullAssignees() {
+        // No assignees at all - should create no notifications
+        when(projectMembershipService.getProjectOwnerAndAdminUserIds(10L)).thenReturn(Set.of());
+
+        CreateIncidentRequest request = createIncidentRequest(null);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            verify(notificationService, never()).createNotification(
+                    anyLong(), anyString(), eq(NotificationType.INCIDENT_CREATED), anyLong(), anyString()
+            );
+        });
+    }
+
+    @Test
+    void createIncident_notifiesBothAssigneesWhenDifferent() {
+        vulnerability.setAssignedTo(vulnerabilityAssignee);
+        when(projectMembershipService.getProjectOwnerAndAdminUserIds(10L)).thenReturn(Set.of());
+
+        CreateIncidentRequest request = createIncidentRequest(2L);
+
+        when(vulnerabilityRepository.findById(10L)).thenReturn(java.util.Optional.of(vulnerability));
+        when(userRepository.findById(2L)).thenReturn(java.util.Optional.of(incidentAssignee));
+        // vulnerabilityAssignee is already set on vulnerability, not looked up from userRepository
+        lenient().when(userRepository.findById(3L)).thenReturn(java.util.Optional.of(vulnerabilityAssignee));
+        when(incidentRepository.save(any(Incident.class))).thenAnswer(inv -> {
+            Incident i = inv.getArgument(0);
+            i.setId(1L);
+            return i;
+        });
+
+        withMockedSecurity(() -> {
+            incidentService.createIncident(request);
+
+            verify(notificationService).createNotification(
+                    eq(2L), anyString(), eq(NotificationType.INCIDENT_CREATED), eq(1L), eq("INCIDENT")
+            );
+            verify(notificationService).createNotification(
+                    eq(3L), anyString(), eq(NotificationType.INCIDENT_CREATED), eq(1L), eq("INCIDENT")
             );
         });
     }

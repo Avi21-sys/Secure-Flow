@@ -14,6 +14,8 @@ import com.secureflow.secureflow_backend.incident.entity.IncidentSeverity;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
 import com.secureflow.secureflow_backend.incident.specification.IncidentSpecification;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
 import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.user.entity.User;
 import com.secureflow.secureflow_backend.user.repository.UserRepository;
@@ -29,7 +31,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -45,8 +49,11 @@ public class IncidentServiceImpl implements IncidentService {
 
     private final AuditService auditService;
 
+    private final NotificationService notificationService;
+
 
     @Override
+    @Transactional
     public IncidentResponse createIncident(
             CreateIncidentRequest request
     ) {
@@ -115,6 +122,9 @@ public class IncidentServiceImpl implements IncidentService {
                         + savedIncident.getTitle()
 
         );
+
+        // Send incident creation notifications
+        sendIncidentCreationNotifications(savedIncident, currentUserId, vulnerability);
 
 
         return mapToResponse(savedIncident);
@@ -452,5 +462,43 @@ public class IncidentServiceImpl implements IncidentService {
 
     }
 
+    /**
+     * Sends notifications for incident creation.
+     * Called after successful save to ensure notifications are within the same transaction.
+     */
+    private void sendIncidentCreationNotifications(Incident incident, Long currentUserId, Vulnerability vulnerability) {
+        Set<Long> recipientIds = new HashSet<>();
 
+        // Add incident assignee if present
+        if (incident.getAssignedTo() != null && !incident.getAssignedTo().getId().equals(currentUserId)) {
+            recipientIds.add(incident.getAssignedTo().getId());
+        }
+
+        // Add related vulnerability assignee if present
+        if (vulnerability.getAssignedTo() != null && !vulnerability.getAssignedTo().getId().equals(currentUserId)) {
+            recipientIds.add(vulnerability.getAssignedTo().getId());
+        }
+
+        // Add project OWNER and ADMIN members
+        Set<Long> ownerAdminIds = projectMembershipService.getProjectOwnerAndAdminUserIds(vulnerability.getProject().getId());
+        for (Long ownerAdminId : ownerAdminIds) {
+            if (!ownerAdminId.equals(currentUserId)) {
+                recipientIds.add(ownerAdminId);
+            }
+        }
+
+        // Send notification to each unique recipient
+        String message = String.format("Incident '%s' created for vulnerability: %s",
+                incident.getTitle(), vulnerability.getTitle());
+
+        for (Long recipientId : recipientIds) {
+            notificationService.createNotification(
+                    recipientId,
+                    message,
+                    NotificationType.INCIDENT_CREATED,
+                    incident.getId(),
+                    "INCIDENT"
+            );
+        }
+    }
 }

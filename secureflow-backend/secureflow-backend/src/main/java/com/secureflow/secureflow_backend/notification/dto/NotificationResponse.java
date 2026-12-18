@@ -1,7 +1,6 @@
 package com.secureflow.secureflow_backend.notification.dto;
 
 import com.secureflow.secureflow_backend.notification.entity.NotificationType;
-import jakarta.persistence.Column;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -19,8 +18,12 @@ public class NotificationResponse {
 
     private NotificationType type;
 
-    @Column(name = "is_read")
     private boolean read;
 
     private LocalDateTime createdAt;
+
+    // Optional reference to related entity
+    private Long relatedEntityId;
+
+    private String relatedEntityType;
 }

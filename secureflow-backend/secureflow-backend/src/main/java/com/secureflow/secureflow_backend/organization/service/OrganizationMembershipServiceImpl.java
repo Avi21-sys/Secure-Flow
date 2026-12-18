@@ -3,6 +3,8 @@ package com.secureflow.secureflow_backend.organization.service;
 import com.secureflow.secureflow_backend.common.exception.ResourceNotFoundException;
 import com.secureflow.secureflow_backend.common.exception.ConflictException;
 import com.secureflow.secureflow_backend.common.exception.ForbiddenException;
+import com.secureflow.secureflow_backend.notification.entity.NotificationType;
+import com.secureflow.secureflow_backend.notification.service.NotificationService;
 import com.secureflow.secureflow_backend.organization.dto.AddOrganizationMemberRequest;
 import com.secureflow.secureflow_backend.organization.dto.OrganizationMembershipResponse;
 import com.secureflow.secureflow_backend.organization.dto.UpdateOrganizationMemberRequest;
@@ -27,6 +29,7 @@ public class OrganizationMembershipServiceImpl implements OrganizationMembership
     private final OrganizationMembershipRepository membershipRepository;
     private final OrganizationRepository organizationRepository;
     private final UserRepository userRepository;
+    private final NotificationService notificationService;
 
     @Override
     @Transactional
@@ -55,6 +58,19 @@ public class OrganizationMembershipServiceImpl implements OrganizationMembership
                 .build();
 
         OrganizationMembership saved = membershipRepository.save(membership);
+
+        // Send organization member added notification (exclude self-addition)
+        if (!request.getUserId().equals(currentUserId)) {
+            String message = String.format("You have been added to organization: %s", organization.getName());
+            notificationService.createNotification(
+                    request.getUserId(),
+                    message,
+                    NotificationType.ORGANIZATION_MEMBER_ADDED,
+                    organizationId,
+                    "ORGANIZATION"
+            );
+        }
+
         return mapToResponse(saved);
     }
 
