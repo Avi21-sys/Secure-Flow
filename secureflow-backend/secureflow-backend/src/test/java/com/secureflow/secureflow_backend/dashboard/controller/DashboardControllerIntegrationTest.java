@@ -24,6 +24,7 @@ import com.secureflow.secureflow_backend.vulnerability.entity.VulnerabilityStatu
 import com.secureflow.secureflow_backend.vulnerability.entity.VulnerabilityStatusHistory;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityStatusHistoryRepository;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,6 +83,9 @@ class DashboardControllerIntegrationTest {
 
     @Autowired
     private IncidentRepository incidentRepository;
+
+    @Autowired
+    private EntityManager entityManager;
 
     private User userA;
     private User userB;
@@ -1555,5 +1559,551 @@ class DashboardControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.opened[19].count").value(1))
                 .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+    }
+
+    // ===== Organization Dashboard Tests =====
+
+    private void createOrgTestData() {
+        LocalDateTime baseDate = LocalDateTime.of(2026, 1, 15, 10, 0);
+
+        // Project A - Org A
+        Vulnerability vuln1 = Vulnerability.builder()
+                .title("Vuln 1 - Critical")
+                .description("Critical vulnerability")
+                .severity(Severity.CRITICAL)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectA)
+                .createdAt(baseDate)
+                .build();
+        vuln1 = vulnerabilityRepository.save(vuln1);
+
+        Vulnerability vuln2 = Vulnerability.builder()
+                .title("Vuln 2 - High")
+                .description("High vulnerability")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(baseDate.plusDays(10))
+                .resolvedAt(baseDate.plusDays(15))
+                .build();
+        vuln2 = vulnerabilityRepository.save(vuln2);
+
+        // Add status history for vuln2
+        // @PrePersist overwrites changeTimestamp with now(), so save first then update to fixed test timestamp via native query
+        VulnerabilityStatusHistory history2 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln2)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(baseDate.plusDays(15)) // Jan 30
+                .changeReason("Fixed")
+                .build();
+        history2 = vulnerabilityStatusHistoryRepository.saveAndFlush(history2);
+        // Override @PrePersist value using native update
+        entityManager.createNativeQuery("UPDATE vulnerability_status_history SET change_timestamp = :ts WHERE id = :id")
+                .setParameter("ts", baseDate.plusDays(15))
+                .setParameter("id", history2.getId())
+                .executeUpdate();
+
+        Vulnerability vuln3 = Vulnerability.builder()
+                .title("Vuln 3 - Medium")
+                .description("Medium vulnerability")
+                .severity(Severity.MEDIUM)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectA)
+                .createdAt(baseDate.plusDays(30))
+                .build();
+        vuln3 = vulnerabilityRepository.save(vuln3);
+
+        // Incidents for Project A
+        Incident incident1 = Incident.builder()
+                .title("Incident 1")
+                .description("Open incident")
+                .severity(IncidentSeverity.P2_HIGH)
+                .status(IncidentStatus.OPEN)
+                .vulnerability(vuln1)
+                .createdAt(baseDate.plusDays(2))
+                .build();
+        incidentRepository.save(incident1);
+
+        Incident incident2 = Incident.builder()
+                .title("Incident 2")
+                .description("Resolved incident")
+                .severity(IncidentSeverity.P3_MEDIUM)
+                .status(IncidentStatus.RESOLVED)
+                .vulnerability(vuln2)
+                .createdAt(baseDate.plusDays(12))
+                .resolvedAt(baseDate.plusDays(15))
+                .build();
+        incidentRepository.save(incident2);
+
+        // Project B - Org B
+        Vulnerability vuln4 = Vulnerability.builder()
+                .title("Vuln 4 - Critical")
+                .description("Critical vulnerability in project B")
+                .severity(Severity.CRITICAL)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectB)
+                .createdAt(baseDate.plusDays(5))
+                .build();
+        vuln4 = vulnerabilityRepository.save(vuln4);
+
+        // Incident for Project B
+        Incident incident3 = Incident.builder()
+                .title("Incident 3")
+                .description("Open incident in project B")
+                .severity(IncidentSeverity.P1_CRITICAL)
+                .status(IncidentStatus.OPEN)
+                .vulnerability(vuln4)
+                .createdAt(baseDate.plusDays(7))
+                .build();
+        incidentRepository.save(incident3);
+    }
+
+    // ---- Authorization Tests ----
+
+    @Test
+    void getOrganizationDashboard_memberCanAccess() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalProjects").value(1))
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(3));
+    }
+
+    @Test
+    void getOrganizationDashboard_nonMemberReturns403() throws Exception {
+        createOrgTestData();
+
+        // User B is not a member of Org A
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserB)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getOrganizationDashboard_globalAdminNotMemberReturns403() throws Exception {
+        createOrgTestData();
+
+        // adminUser is member of both orgs, but we test with a user who has ADMIN role but no org membership
+        // userNoProject has ADMIN role but no org membership
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenNoProject)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getOrganizationDashboard_unauthenticatedReturns401() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getOrganizationDashboard_developerRoleReturns403() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenDev)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getOrganizationDashboard_multiOrgUserSeesOnlySelectedOrg() throws Exception {
+        createOrgTestData();
+
+        // adminUser is member of both orgA and orgB
+        // Query orgA - should see only orgA data
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenAdmin)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalProjects").value(1))
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(3))
+                .andExpect(jsonPath("$.data.criticalVulnerabilities").value(1));
+
+        // Query orgB - should see only orgB data
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgB.getId())
+                        .header("Authorization", "Bearer " + tokenAdmin)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalProjects").value(1))
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.criticalVulnerabilities").value(1));
+    }
+
+    // ---- Core Metrics Tests ----
+
+    @Test
+    void getOrganizationDashboard_correctProjectCount() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalProjects").value(1));
+    }
+
+    @Test
+    void getOrganizationDashboard_correctVulnerabilitySeverityCounts() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(3))
+                .andExpect(jsonPath("$.data.criticalVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.highVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.mediumVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.lowVulnerabilities").value(0));
+    }
+
+    @Test
+    void getOrganizationDashboard_correctIncidentCounts() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalIncidents").value(2))
+                .andExpect(jsonPath("$.data.openIncidents").value(1))
+                .andExpect(jsonPath("$.data.resolvedIncidents").value(1));
+    }
+
+    @Test
+    void getOrganizationDashboard_correctMttr() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.vulnerabilityMttrHours").value(120.00)) // 5 days = 120 hours
+                .andExpect(jsonPath("$.data.incidentMttrHours").value(72.00)); // 3 days = 72 hours
+    }
+
+    @Test
+    void getOrganizationDashboard_withDateRange_filtersCorrectly() throws Exception {
+        createOrgTestData();
+
+        // Date range: Jan 1 to Jan 31 (should include vuln1, vuln2; not vuln3)
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(2)) // vuln1, vuln2
+                .andExpect(jsonPath("$.data.criticalVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.highVulnerabilities").value(1))
+                .andExpect(jsonPath("$.data.mediumVulnerabilities").value(0));
+    }
+
+    @Test
+    void getOrganizationDashboard_emptyOrganizationReturnsZeroMetrics() throws Exception {
+        // Create a new organization with no projects
+        Organization emptyOrg = Organization.builder()
+                .name("Empty Org")
+                .email("empty@test.com")
+                .build();
+        emptyOrg = organizationRepository.save(emptyOrg);
+
+        // Add userA as member
+        OrganizationMembership membership = OrganizationMembership.builder()
+                .user(userA)
+                .organization(emptyOrg)
+                .role(OrganizationRole.MEMBER)
+                .build();
+        orgMembershipRepository.save(membership);
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + emptyOrg.getId())
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalProjects").value(0))
+                .andExpect(jsonPath("$.data.totalVulnerabilities").value(0))
+                .andExpect(jsonPath("$.data.criticalVulnerabilities").value(0))
+                .andExpect(jsonPath("$.data.highVulnerabilities").value(0))
+                .andExpect(jsonPath("$.data.mediumVulnerabilities").value(0))
+                .andExpect(jsonPath("$.data.lowVulnerabilities").value(0))
+                .andExpect(jsonPath("$.data.totalIncidents").value(0))
+                .andExpect(jsonPath("$.data.openIncidents").value(0))
+                .andExpect(jsonPath("$.data.resolvedIncidents").value(0))
+                .andExpect(jsonPath("$.data.riskScore").value(100.0))
+                .andExpect(jsonPath("$.data.vulnerabilityMttrHours").value(0.0))
+                .andExpect(jsonPath("$.data.incidentMttrHours").value(0.0));
+    }
+
+    // ---- Organization Vulnerability Trends Tests ----
+
+    @Test
+    void getOrganizationVulnerabilityTrends_withDateRange_returnsOpenedAndResolvedTrends() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("DAILY"))
+                .andExpect(jsonPath("$.data.startDate").value("2026-01-01"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[14].count").value(1)) // vuln1 on Jan 15 (0-indexed: Jan 1=0)
+                .andExpect(jsonPath("$.data.opened[24].count").value(1)) // vuln2 on Jan 25
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[29].count").value(1)); // vuln2 resolved on Jan 30 (status history changeTimestamp)
+    }
+
+    @Test
+    void getOrganizationVulnerabilityTrends_weeklyGranularity() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-03-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("WEEKLY"))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getOrganizationVulnerabilityTrends_monthlyGranularity() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2027-01-02")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.opened.length()").value(13))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getOrganizationVulnerabilityTrends_emptyOrganization_returnsZeroCountPeriods() throws Exception {
+        Organization emptyOrg = Organization.builder()
+                .name("Empty Org")
+                .email("empty@test.com")
+                .build();
+        emptyOrg = organizationRepository.save(emptyOrg);
+
+        OrganizationMembership membership = OrganizationMembership.builder()
+                .user(userA)
+                .organization(emptyOrg)
+                .role(OrganizationRole.MEMBER)
+                .build();
+        orgMembershipRepository.save(membership);
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + emptyOrg.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+    }
+
+    @Test
+    void getOrganizationVulnerabilityTrends_dateBoundaries_inclusiveStartExclusiveEnd() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-15")
+                        .param("endDate", "2026-01-30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(16))
+                .andExpect(jsonPath("$.data.opened[0].count").value(1)) // vuln1 at Jan 15
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getOrganizationVulnerabilityTrends_crossOrgIsolation() throws Exception {
+        createOrgTestData();
+
+        // User A queries orgA trends
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[14].count").value(1)) // vuln1 on Jan 15
+                .andExpect(jsonPath("$.data.opened[24].count").value(1)); // vuln2 on Jan 25
+
+        // User B queries orgB trends
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgB.getId() + "/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserB)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[19].count").value(1)); // vuln4 on Jan 20 (0-indexed: Jan 1=0)
+    }
+
+    // ---- Organization Incident Trends Tests ----
+
+    @Test
+    void getOrganizationIncidentTrends_withDateRange_returnsOpenedAndResolvedTrends() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("DAILY"))
+                .andExpect(jsonPath("$.data.startDate").value("2026-01-01"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[16].count").value(1)) // incident1 on Jan 17 (0-indexed: Jan 1=0)
+                .andExpect(jsonPath("$.data.opened[26].count").value(1)) // incident2 on Jan 27
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[29].count").value(1)) // incident2 resolved on Jan 30
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_weeklyGranularity() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-03-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("WEEKLY"))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_monthlyGranularity() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2027-01-02")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.opened.length()").value(13))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(2))); // 2 incidents in Jan 2026
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_reopenedIncidentBehavior_consistentWithProjectTrends() throws Exception {
+        createOrgTestData();
+
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        Incident incident = createTrendIncident("Incident Reopened", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 10, 10, 0), null);
+        // Resolve, then reopen (resolvedAt must be retained per current lifecycle behavior)
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+        updateIncidentStatus(incident.getId(), IncidentStatus.OPEN);
+
+        // The retained resolvedAt (today) must appear in the resolved trend
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-12-19")
+                        .param("endDate", "2026-12-19")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved[0].count").value(1));
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_dateBoundaries_inclusiveStartExclusiveEnd() throws Exception {
+        createOrgTestData();
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-15")
+                        .param("endDate", "2026-01-30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(16))
+                .andExpect(jsonPath("$.data.opened[2].count").value(1)) // incident1 on Jan 17
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_emptyOrganization_returnsZeroCountPeriods() throws Exception {
+        Organization emptyOrg = Organization.builder()
+                .name("Empty Org")
+                .email("empty@test.com")
+                .build();
+        emptyOrg = organizationRepository.save(emptyOrg);
+
+        OrganizationMembership membership = OrganizationMembership.builder()
+                .user(userA)
+                .organization(emptyOrg)
+                .role(OrganizationRole.MEMBER)
+                .build();
+        orgMembershipRepository.save(membership);
+
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + emptyOrg.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+    }
+
+    @Test
+    void getOrganizationIncidentTrends_crossOrgIsolation() throws Exception {
+        createOrgTestData();
+
+        // User A queries orgA trends
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[16].count").value(1)) // incident1 on Jan 17
+                .andExpect(jsonPath("$.data.opened[26].count").value(1)); // incident2 on Jan 27
+
+        // User B queries orgB trends
+        mockMvc.perform(get("/api/v1/dashboard/organization/" + orgB.getId() + "/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserB)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[21].count").value(1)); // incident3 on Jan 22 (0-indexed: Jan 1=0)
     }
 }

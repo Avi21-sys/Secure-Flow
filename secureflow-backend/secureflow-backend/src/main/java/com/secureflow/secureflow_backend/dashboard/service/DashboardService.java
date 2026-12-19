@@ -15,4 +15,11 @@ public interface DashboardService {
     VulnerabilityTrendResponse getVulnerabilityTrends(LocalDate startDate, LocalDate endDate);
 
     IncidentTrendResponse getIncidentTrends(LocalDate startDate, LocalDate endDate);
+
+    // Organization-level dashboard methods
+    DashboardResponse getOrganizationDashboard(Long organizationId, LocalDate startDate, LocalDate endDate);
+
+    VulnerabilityTrendResponse getOrganizationVulnerabilityTrends(Long organizationId, LocalDate startDate, LocalDate endDate);
+
+    IncidentTrendResponse getOrganizationIncidentTrends(Long organizationId, LocalDate startDate, LocalDate endDate);
 }

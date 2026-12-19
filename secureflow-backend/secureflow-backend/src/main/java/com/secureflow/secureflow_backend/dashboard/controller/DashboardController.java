@@ -10,6 +10,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -79,6 +80,71 @@ public class DashboardController {
                 ApiResponse.<IncidentTrendResponse>builder()
                         .success(true)
                         .message("Incident trends fetched successfully")
+                        .data(trends)
+                        .build()
+        );
+    }
+
+    // Organization-level dashboard endpoints
+
+    @GetMapping("/organization/{organizationId}")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<DashboardResponse>> getOrganizationDashboard(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        DashboardResponse dashboard = dashboardService.getOrganizationDashboard(organizationId, startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<DashboardResponse>builder()
+                        .success(true)
+                        .message("Organization dashboard data fetched successfully")
+                        .data(dashboard)
+                        .build()
+        );
+    }
+
+    @GetMapping("/organization/{organizationId}/vulnerability-trends")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<VulnerabilityTrendResponse>> getOrganizationVulnerabilityTrends(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        VulnerabilityTrendResponse trends = dashboardService.getOrganizationVulnerabilityTrends(organizationId, startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<VulnerabilityTrendResponse>builder()
+                        .success(true)
+                        .message("Organization vulnerability trends fetched successfully")
+                        .data(trends)
+                        .build()
+        );
+    }
+
+    @GetMapping("/organization/{organizationId}/incident-trends")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<IncidentTrendResponse>> getOrganizationIncidentTrends(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        IncidentTrendResponse trends = dashboardService.getOrganizationIncidentTrends(organizationId, startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<IncidentTrendResponse>builder()
+                        .success(true)
+                        .message("Organization incident trends fetched successfully")
                         .data(trends)
                         .build()
         );
