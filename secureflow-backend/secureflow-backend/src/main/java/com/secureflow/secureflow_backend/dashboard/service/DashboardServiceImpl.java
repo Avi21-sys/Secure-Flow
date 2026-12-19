@@ -3,7 +3,9 @@ package com.secureflow.secureflow_backend.dashboard.service;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.common.util.DateRangeValidator;
 import com.secureflow.secureflow_backend.common.util.MttrCalculator;
+import com.secureflow.secureflow_backend.common.util.TrendCalculator;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
 import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
@@ -11,6 +13,7 @@ import com.secureflow.secureflow_backend.project.repository.ProjectRepository;
 import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.vulnerability.entity.Severity;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
+import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityStatusHistoryRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +28,8 @@ public class DashboardServiceImpl implements DashboardService {
     private final ProjectRepository projectRepository;
 
     private final VulnerabilityRespository vulnerabilityRepository;
+
+    private final VulnerabilityStatusHistoryRepository vulnerabilityStatusHistoryRepository;
 
     private final IncidentRepository incidentRepository;
 
@@ -168,5 +173,86 @@ public class DashboardServiceImpl implements DashboardService {
 
         return score;
 
+    }
+
+    @Override
+    public VulnerabilityTrendResponse getVulnerabilityTrends(LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+
+        // Get user's project IDs
+        List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
+
+        // If user has no project memberships, return empty trends
+        if (projectIds.isEmpty()) {
+            return buildEmptyTrends(startDate, endDate);
+        }
+
+        // Determine granularity based on date range
+        TrendCalculator.Granularity granularity;
+        if (startDate != null && endDate != null) {
+            granularity = TrendCalculator.determineGranularity(startDate, endDate);
+        } else {
+            // Default to monthly for no date range (show all history)
+            granularity = TrendCalculator.Granularity.MONTHLY;
+        }
+
+        LocalDate effectiveStartDate = startDate != null ? startDate : LocalDate.now().minusYears(1);
+        LocalDate effectiveEndDate = endDate != null ? endDate : LocalDate.now();
+
+        LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : effectiveStartDate.atStartOfDay();
+        // endDate is inclusive, so use start of next day as exclusive upper bound
+        LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : effectiveEndDate.plusDays(1).atStartOfDay();
+
+        // Fetch opened timestamps (vulnerabilities created)
+        List<LocalDateTime> openedTimestamps;
+        if (startDate != null && endDate != null) {
+            openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
+        } else {
+            openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIds(projectIds);
+        }
+
+        // Fetch resolved timestamps from status history (transitions to RESOLVED)
+        List<LocalDateTime> resolvedTimestamps;
+        if (startDate != null && endDate != null) {
+            resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
+        } else {
+            resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIds(projectIds);
+        }
+
+        // Calculate trends using the calculator
+        List<VulnerabilityTrendResponse.TrendDataPoint> openedTrend = TrendCalculator.calculateTrend(
+                openedTimestamps, effectiveStartDate, effectiveEndDate, granularity
+        );
+        List<VulnerabilityTrendResponse.TrendDataPoint> resolvedTrend = TrendCalculator.calculateTrend(
+                resolvedTimestamps, effectiveStartDate, effectiveEndDate, granularity
+        );
+
+        return VulnerabilityTrendResponse.builder()
+                .opened(openedTrend)
+                .resolved(resolvedTrend)
+                .startDate(effectiveStartDate)
+                .endDate(effectiveEndDate)
+                .granularity(granularity.name())
+                .build();
+    }
+
+    private VulnerabilityTrendResponse buildEmptyTrends(LocalDate startDate, LocalDate endDate) {
+        LocalDate effectiveStartDate = startDate != null ? startDate : LocalDate.now().minusYears(1);
+        LocalDate effectiveEndDate = endDate != null ? endDate : LocalDate.now();
+        TrendCalculator.Granularity granularity = TrendCalculator.determineGranularity(effectiveStartDate, effectiveEndDate);
+
+        List<VulnerabilityTrendResponse.TrendDataPoint> emptyTrend = TrendCalculator.calculateTrend(
+                List.of(), effectiveStartDate, effectiveEndDate, granularity
+        );
+
+        return VulnerabilityTrendResponse.builder()
+                .opened(emptyTrend)
+                .resolved(emptyTrend)
+                .startDate(effectiveStartDate)
+                .endDate(effectiveEndDate)
+                .granularity(granularity.name())
+                .build();
     }
 }

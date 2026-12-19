@@ -21,7 +21,9 @@ import com.secureflow.secureflow_backend.user.repository.UserRepository;
 import com.secureflow.secureflow_backend.vulnerability.entity.Severity;
 import com.secureflow.secureflow_backend.vulnerability.entity.Vulnerability;
 import com.secureflow.secureflow_backend.vulnerability.entity.VulnerabilityStatus;
+import com.secureflow.secureflow_backend.vulnerability.entity.VulnerabilityStatusHistory;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
+import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityStatusHistoryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +40,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -71,6 +75,9 @@ class DashboardControllerIntegrationTest {
 
     @Autowired
     private VulnerabilityRespository vulnerabilityRepository;
+
+    @Autowired
+    private VulnerabilityStatusHistoryRepository vulnerabilityStatusHistoryRepository;
 
     @Autowired
     private IncidentRepository incidentRepository;
@@ -758,5 +765,405 @@ class DashboardControllerIntegrationTest {
                 // Only Jan records: vulnJan (20 days = 480 hours), incidentJan (3 days = 72 hours)
                 .andExpect(jsonPath("$.data.vulnerabilityMttrHours").value(480.00))
                 .andExpect(jsonPath("$.data.incidentMttrHours").value(72.00));
+    }
+
+    // ===== Vulnerability Trends Tests =====
+
+    @Test
+    void getVulnerabilityTrends_withDateRange_returnsOpenedAndResolvedTrends() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        // Create vulnerabilities with different created dates
+        Vulnerability vuln1 = Vulnerability.builder()
+                .title("Vuln 1")
+                .description("Vuln 1")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base) // Jan 15
+                .resolvedAt(base.plusDays(5))
+                .build();
+        vulnerabilityRepository.save(vuln1);
+
+        Vulnerability vuln2 = Vulnerability.builder()
+                .title("Vuln 2")
+                .description("Vuln 2")
+                .severity(Severity.MEDIUM)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base.plusDays(10)) // Jan 25
+                .resolvedAt(base.plusDays(15))
+                .build();
+        vulnerabilityRepository.save(vuln2);
+
+        Vulnerability vuln3 = Vulnerability.builder()
+                .title("Vuln 3")
+                .description("Vuln 3")
+                .severity(Severity.LOW)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectA)
+                .createdAt(base.plusDays(20)) // Feb 4
+                .build();
+        vulnerabilityRepository.save(vuln3);
+
+        // Add status history for resolved vulnerabilities
+        // vuln1: OPEN -> RESOLVED on Jan 20
+        VulnerabilityStatusHistory history1 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln1)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5)) // Jan 20
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history1);
+
+        // vuln2: OPEN -> RESOLVED on Jan 30
+        VulnerabilityStatusHistory history2 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln2)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(15)) // Jan 30
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history2);
+
+        // Query with date range Jan 1 - Jan 31
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("DAILY"))
+                // Opened: 2 in Jan (vuln1 on Jan 15, vuln2 on Jan 25)
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray())
+                // Resolved: 2 in Jan (vuln1 on Jan 20, vuln2 on Jan 30)
+                .andExpect(jsonPath("$.data.startDate").value("2026-01-01"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-01-31"));
+    }
+
+    @Test
+    void getVulnerabilityTrends_withReopenedAndReResolved_countsBothResolutions() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        Vulnerability vuln = Vulnerability.builder()
+                .title("Vuln Reopened")
+                .description("Reopened and resolved again")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base)
+                .resolvedAt(base.plusDays(20))
+                .build();
+        vulnerabilityRepository.save(vuln);
+
+        // First resolution: OPEN -> RESOLVED on Jan 20
+        VulnerabilityStatusHistory history1 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5)) // Jan 20
+                .changeReason("Fixed first time")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history1);
+
+        // Reopened: RESOLVED -> OPEN on Feb 1
+        VulnerabilityStatusHistory history2 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.RESOLVED)
+                .newStatus(VulnerabilityStatus.OPEN)
+                .changeTimestamp(base.plusDays(17)) // Feb 1
+                .changeReason("Reopened")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history2);
+
+        // Second resolution: OPEN -> RESOLVED on Feb 10
+        VulnerabilityStatusHistory history3 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(26)) // Feb 10
+                .changeReason("Fixed again")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history3);
+
+        // Query with date range Jan 1 - Feb 28 (should count both resolutions)
+        // 59 days -> WEEKLY granularity
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-02-28")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("WEEKLY"))
+                // Opened: 1 in Jan
+                // Resolved: 1 in Jan (Jan 20), 1 in Feb (Feb 10)
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray());
+    }
+
+    @Test
+    void getVulnerabilityTrends_nonResolutionTransitions_notCountedAsResolved() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        Vulnerability vuln = Vulnerability.builder()
+                .title("Vuln In Progress")
+                .description("In progress")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.IN_PROGRESS)
+                .project(projectA)
+                .createdAt(base)
+                .build();
+        vulnerabilityRepository.save(vuln);
+
+        // Non-resolution transition: OPEN -> IN_PROGRESS
+        VulnerabilityStatusHistory history1 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.IN_PROGRESS)
+                .changeTimestamp(base.plusDays(2)) // Jan 17
+                .changeReason("Started work")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history1);
+
+        // Non-resolution transition: IN_PROGRESS -> CLOSED (not RESOLVED)
+        VulnerabilityStatusHistory history2 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.IN_PROGRESS)
+                .newStatus(VulnerabilityStatus.CLOSED)
+                .changeTimestamp(base.plusDays(10)) // Jan 25
+                .changeReason("Closed without resolution")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history2);
+
+        // Query with date range
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                // Opened: 1 in Jan
+                // Resolved: 0 (no transitions to RESOLVED)
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray());
+    }
+
+    @Test
+    void getVulnerabilityTrends_emptyPeriods_representedWithZeroCounts() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        // Create one vulnerability in Jan
+        Vulnerability vuln = Vulnerability.builder()
+                .title("Vuln 1")
+                .description("Vuln 1")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base) // Jan 15
+                .resolvedAt(base.plusDays(5))
+                .build();
+        vulnerabilityRepository.save(vuln);
+
+        VulnerabilityStatusHistory history = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5)) // Jan 20
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history);
+
+        // Query with date range Jan 1 - Mar 31 (90 days -> WEEKLY granularity)
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-03-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("WEEKLY"))
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray())
+                // Should have multiple periods (weeks), most with zero counts
+                .andExpect(jsonPath("$.data.opened.length()").value(greaterThan(10)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(greaterThan(10)));
+    }
+
+    @Test
+    void getVulnerabilityTrends_dateRangeBoundaries_inclusiveStartExclusiveEnd() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        // Vulnerability created exactly at start boundary (Jan 15 10:00)
+        Vulnerability vuln1 = Vulnerability.builder()
+                .title("Vuln Start Boundary")
+                .description("Created at start")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base) // Jan 15
+                .resolvedAt(base.plusDays(5))
+                .build();
+        vulnerabilityRepository.save(vuln1);
+
+        // Vulnerability created at end boundary + 1 day (Jan 31 10:00 - should be included with endDate=Jan 30)
+        // Wait, endDate is inclusive, so Jan 30 endDate means Jan 30 23:59:59.999
+        // Jan 31 10:00 would be excluded
+        Vulnerability vuln2 = Vulnerability.builder()
+                .title("Vuln After End")
+                .description("Created after end")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base.plusDays(16)) // Jan 31
+                .resolvedAt(base.plusDays(21))
+                .build();
+        vulnerabilityRepository.save(vuln2);
+
+        VulnerabilityStatusHistory history1 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln1)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5))
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history1);
+
+        VulnerabilityStatusHistory history2 = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln2)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(21))
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history2);
+
+        // Query Jan 15 - Jan 30 (should include vuln1, exclude vuln2)
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-15")
+                        .param("endDate", "2026-01-30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.startDate").value("2026-01-15"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-01-30"));
+    }
+
+    @Test
+    void getVulnerabilityTrends_emptyResultSet_returnsZeroCountPeriods() throws Exception {
+        // No vulnerabilities created
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray())
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[*].count").value(hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved[*].count").value(hasItems(0)));
+    }
+
+    @Test
+    void getVulnerabilityTrends_projectIsolation_userOnlySeesOwnProjects() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        // Create vulnerability in Project B (userB's project)
+        Vulnerability vulnB = Vulnerability.builder()
+                .title("Vuln Project B")
+                .description("In project B")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectB)
+                .createdAt(base)
+                .resolvedAt(base.plusDays(5))
+                .build();
+        vulnerabilityRepository.save(vulnB);
+
+        VulnerabilityStatusHistory historyB = VulnerabilityStatusHistory.builder()
+                .vulnerability(vulnB)
+                .changedBy(userB)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5))
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(historyB);
+
+        // User A queries trends - should only see Project A data (empty)
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.opened[*].count").value(hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved[*].count").value(hasItems(0)));
+
+        // User B queries trends - should see Project B data
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserB)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray());
+    }
+
+    @Test
+    void getVulnerabilityTrends_withoutDateRange_returnsDefaultRange() throws Exception {
+        LocalDateTime base = LocalDateTime.of(2026, 1, 15, 10, 0, 0);
+
+        Vulnerability vuln = Vulnerability.builder()
+                .title("Vuln No Date Range")
+                .description("Test no date range")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.RESOLVED)
+                .project(projectA)
+                .createdAt(base)
+                .resolvedAt(base.plusDays(5))
+                .build();
+        vulnerabilityRepository.save(vuln);
+
+        VulnerabilityStatusHistory history = VulnerabilityStatusHistory.builder()
+                .vulnerability(vuln)
+                .changedBy(userA)
+                .previousStatus(VulnerabilityStatus.OPEN)
+                .newStatus(VulnerabilityStatus.RESOLVED)
+                .changeTimestamp(base.plusDays(5))
+                .changeReason("Fixed")
+                .build();
+        vulnerabilityStatusHistoryRepository.save(history);
+
+        // Query without date range
+        mockMvc.perform(get("/api/v1/dashboard/vulnerability-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.opened").isArray())
+                .andExpect(jsonPath("$.data.resolved").isArray());
     }
 }

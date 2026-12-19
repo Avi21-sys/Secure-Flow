@@ -2,6 +2,7 @@ package com.secureflow.secureflow_backend.dashboard.controller;
 
 import com.secureflow.secureflow_backend.common.response.ApiResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.service.DashboardService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -38,6 +39,26 @@ public class DashboardController {
                         .success(true)
                         .message("Dashboard data fetched successfully")
                         .data(dashboard)
+                        .build()
+        );
+    }
+
+    @GetMapping("/vulnerability-trends")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<VulnerabilityTrendResponse>> getVulnerabilityTrends(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        VulnerabilityTrendResponse trends = dashboardService.getVulnerabilityTrends(startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<VulnerabilityTrendResponse>builder()
+                        .success(true)
+                        .message("Vulnerability trends fetched successfully")
+                        .data(trends)
                         .build()
         );
     }
