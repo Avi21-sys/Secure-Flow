@@ -65,4 +65,28 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
             @Param("startDate") LocalDateTime startDate,
             @Param("endDate") LocalDateTime endDate
     );
+
+    @Query("SELECT i.createdAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.createdAt >= :startDate AND i.createdAt < :endDate")
+    List<LocalDateTime> findOpenedTimestampsByVulnerabilityProjectIdInAndCreatedAtBetween(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
+
+    @Query("SELECT i.createdAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds")
+    List<LocalDateTime> findOpenedTimestampsByVulnerabilityProjectIdIn(
+            @Param("projectIds") List<Long> projectIds
+    );
+
+    @Query("SELECT i.resolvedAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.resolvedAt IS NOT NULL AND i.resolvedAt >= i.createdAt AND i.resolvedAt >= :startDate AND i.resolvedAt < :endDate")
+    List<LocalDateTime> findResolvedTimestampsByVulnerabilityProjectIdInAndResolvedAtBetween(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
+
+    @Query("SELECT i.resolvedAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.resolvedAt IS NOT NULL AND i.resolvedAt >= i.createdAt")
+    List<LocalDateTime> findResolvedAtTimestampsByVulnerabilityProjectIdIn(
+            @Param("projectIds") List<Long> projectIds
+    );
 }

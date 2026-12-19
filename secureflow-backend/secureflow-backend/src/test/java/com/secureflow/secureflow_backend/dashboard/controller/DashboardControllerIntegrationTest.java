@@ -43,6 +43,7 @@ import java.util.List;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -85,6 +86,8 @@ class DashboardControllerIntegrationTest {
     private User userA;
     private User userB;
     private User adminUser;
+    private User developerUser;
+    private User userNoProject;
     private Organization orgA;
     private Organization orgB;
     private Project projectA;
@@ -92,6 +95,8 @@ class DashboardControllerIntegrationTest {
     private String tokenUserA;
     private String tokenUserB;
     private String tokenAdmin;
+    private String tokenDev;
+    private String tokenNoProject;
 
     @BeforeEach
     void setUp() {
@@ -229,6 +234,36 @@ class DashboardControllerIntegrationTest {
         tokenUserA = jwtUtil.generateToken(userA.getId(), userA.getEmail(), userA.getRole());
         tokenUserB = jwtUtil.generateToken(userB.getId(), userB.getEmail(), userB.getRole());
         tokenAdmin = jwtUtil.generateToken(adminUser.getId(), adminUser.getEmail(), adminUser.getRole());
+
+        // Developer user (member of project A)
+        developerUser = User.builder()
+                .name("Developer User")
+                .email("dev@test.com")
+                .password("password")
+                .role(Role.DEVELOPER)
+                .enabled(true)
+                .build();
+        developerUser = userRepository.save(developerUser);
+
+        ProjectMembership pmDev = ProjectMembership.builder()
+                .user(developerUser)
+                .project(projectA)
+                .role(ProjectRole.DEVELOPER)
+                .build();
+        projectMembershipRepository.save(pmDev);
+
+        // User with no project memberships (ADMIN role so the role gate passes; isolation is by membership)
+        userNoProject = User.builder()
+                .name("No Project User")
+                .email("noproject@test.com")
+                .password("password")
+                .role(Role.ADMIN)
+                .enabled(true)
+                .build();
+        userNoProject = userRepository.save(userNoProject);
+
+        tokenDev = jwtUtil.generateToken(developerUser.getId(), developerUser.getEmail(), developerUser.getRole());
+        tokenNoProject = jwtUtil.generateToken(userNoProject.getId(), userNoProject.getEmail(), userNoProject.getRole());
     }
 
     private void createTestData() {
@@ -341,6 +376,39 @@ class DashboardControllerIntegrationTest {
                 .createdAt(baseDate.plusDays(7)) // Jan 22
                 .build();
         incidentRepository.save(incident5);
+    }
+
+    private Vulnerability createTrendProjectAVulnerability() {
+        Vulnerability vuln = Vulnerability.builder()
+                .title("Trend Vuln")
+                .description("Trend Vuln")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectA)
+                .build();
+        return vulnerabilityRepository.save(vuln);
+    }
+
+    private Incident createTrendIncident(String title, IncidentStatus status,
+            Vulnerability vuln, LocalDateTime createdAt, LocalDateTime resolvedAt) {
+        Incident incident = Incident.builder()
+                .title(title)
+                .description(title)
+                .severity(IncidentSeverity.P2_HIGH)
+                .status(status)
+                .vulnerability(vuln)
+                .createdAt(createdAt)
+                .resolvedAt(resolvedAt)
+                .build();
+        return incidentRepository.save(incident);
+    }
+
+    private void updateIncidentStatus(Long id, IncidentStatus status) throws Exception {
+        mockMvc.perform(put("/api/v1/incidents/" + id)
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"" + status + "\"}"))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -1165,5 +1233,327 @@ class DashboardControllerIntegrationTest {
                 .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
                 .andExpect(jsonPath("$.data.opened").isArray())
                 .andExpect(jsonPath("$.data.resolved").isArray());
+    }
+
+    // ===== Incident Trends Tests =====
+
+    @Test
+    void getIncidentTrends_withDateRange_returnsOpenedAndResolvedTrends() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        createTrendIncident("Incident 1", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 17, 10, 0), null);
+        createTrendIncident("Incident 2", IncidentStatus.RESOLVED, vuln,
+                LocalDateTime.of(2026, 1, 25, 10, 0), LocalDateTime.of(2026, 1, 28, 12, 0));
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.granularity").value("DAILY"))
+                .andExpect(jsonPath("$.data.startDate").value("2026-01-01"))
+                .andExpect(jsonPath("$.data.endDate").value("2026-01-31"))
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[16].count").value(1))
+                .andExpect(jsonPath("$.data.opened[24].count").value(1))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[27].count").value(1))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getIncidentTrends_weeklyGranularity() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        createTrendIncident("Incident 1", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 2, 15, 10, 0), null);
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-03-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("WEEKLY"))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getIncidentTrends_monthlyGranularity() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        createTrendIncident("Incident 1", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 15, 10, 0), null);
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2027-01-02")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.opened.length()").value(13))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getIncidentTrends_emptyResultSet_returnsZeroCountPeriods() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+    }
+
+    @Test
+    void getIncidentTrends_dateRangeBoundaries_inclusiveStartExclusiveEnd() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        // Created exactly at start boundary (Jan 15 10:00) - included
+        createTrendIncident("Incident Start", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 15, 10, 0), null);
+        // Created after end boundary (Jan 31) - excluded when endDate is Jan 30
+        createTrendIncident("Incident After End", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 31, 10, 0), null);
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-15")
+                        .param("endDate", "2026-01-30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(16))
+                .andExpect(jsonPath("$.data.opened[0].count").value(1))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getIncidentTrends_projectIsolation_userOnlySeesOwnProjects() throws Exception {
+        Vulnerability vulnA = createTrendProjectAVulnerability();
+        createTrendIncident("Incident A", IncidentStatus.OPEN, vulnA,
+                LocalDateTime.of(2026, 1, 20, 10, 0), null);
+
+        Vulnerability vulnB = Vulnerability.builder()
+                .title("Trend Vuln B")
+                .description("Trend Vuln B")
+                .severity(Severity.HIGH)
+                .status(VulnerabilityStatus.OPEN)
+                .project(projectB)
+                .build();
+        vulnB = vulnerabilityRepository.save(vulnB);
+        createTrendIncident("Incident B", IncidentStatus.OPEN, vulnB,
+                LocalDateTime.of(2026, 1, 21, 10, 0), null);
+
+        // User A sees only Project A data (Incident A created Jan 20)
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[19].count").value(1))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)));
+
+        // User B sees only Project B data (Incident B created Jan 21)
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserB)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[20].count").value(1))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getIncidentTrends_userWithoutProjectMemberships_returnsZeroCountPeriods() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenNoProject)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened.length()").value(31))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(0)))
+                .andExpect(jsonPath("$.data.resolved.length()").value(31))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+    }
+
+    @Test
+    void getIncidentTrends_onlyStartDate_returnsValidationError() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value("Both startDate and endDate must be provided together, or neither"));
+    }
+
+    @Test
+    void getIncidentTrends_startDateAfterEndDate_returnsValidationError() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-02-01")
+                        .param("endDate", "2026-01-01")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("startDate must not be after endDate"));
+    }
+
+    @Test
+    void getIncidentTrends_unauthenticated_returns401() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getIncidentTrends_developerRole_forbidden() throws Exception {
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenDev)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getIncidentTrends_closedWithAndWithoutResolvedAt() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        // CLOSED with resolvedAt populated (valid: resolvedAt >= createdAt)
+        createTrendIncident("Incident Closed Resolved", IncidentStatus.CLOSED, vuln,
+                LocalDateTime.of(2026, 1, 10, 10, 0), LocalDateTime.of(2026, 1, 20, 12, 0));
+        // CLOSED without resolvedAt
+        createTrendIncident("Incident Closed Open", IncidentStatus.CLOSED, vuln,
+                LocalDateTime.of(2026, 1, 12, 10, 0), null);
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[9].count").value(1))
+                .andExpect(jsonPath("$.data.opened[11].count").value(1))
+                .andExpect(jsonPath("$.data.resolved[19].count").value(1))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0, 1)));
+    }
+
+    @Test
+    void getIncidentTrends_reopenedIncidentWithRetainedResolvedAt() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        Incident incident = createTrendIncident("Incident Reopened", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 10, 10, 0), null);
+        // Resolve, then reopen (resolvedAt must be retained per current lifecycle behavior)
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+        updateIncidentStatus(incident.getId(), IncidentStatus.OPEN);
+
+        // The retained resolvedAt (today) must appear in the resolved trend
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-12-19")
+                        .param("endDate", "2026-12-19")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved[0].count").value(1));
+    }
+
+    @Test
+    void getIncidentTrends_multipleTransitionsToResolved_onlyLatestTimestamp() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        Incident incident = createTrendIncident("Incident Multiple", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 10, 10, 0), null);
+        // Multiple transitions into RESOLVED, then reopened to OPEN, then resolved again
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+        updateIncidentStatus(incident.getId(), IncidentStatus.OPEN);
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+
+        // Only the latest resolvedAt (today) is represented, as one event
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-12-19")
+                        .param("endDate", "2026-12-19")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved.length()").value(1))
+                .andExpect(jsonPath("$.data.resolved[0].count").value(1));
+    }
+
+    @Test
+    void getIncidentTrends_sameStatusResolvedUpdate_refreshesResolvedAt() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        Incident incident = createTrendIncident("Incident Refresh", IncidentStatus.RESOLVED, vuln,
+                LocalDateTime.of(2026, 1, 10, 10, 0), LocalDateTime.of(2026, 1, 20, 12, 0));
+
+        // Before update: resolved trend for Jan shows 1 (resolvedAt Jan 20)
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved[19].count").value(1));
+
+        // Same-status RESOLVED update refreshes resolvedAt to now
+        updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
+
+        // Jan range no longer shows the resolved event
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
+
+        // Today range shows 1 (refreshed resolvedAt)
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-12-19")
+                        .param("endDate", "2026-12-19")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved[0].count").value(1));
+    }
+
+    @Test
+    void getIncidentTrends_withoutDateRange_returnsDefaultRange() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        createTrendIncident("Incident 1", IncidentStatus.OPEN, vuln,
+                LocalDateTime.of(2026, 1, 15, 10, 0), null);
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.granularity").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.opened.length()").value(13))
+                .andExpect(jsonPath("$.data.opened[*].count", hasItems(1)));
+    }
+
+    @Test
+    void getIncidentTrends_invalidResolvedAtBeforeCreatedAt_excluded() throws Exception {
+        Vulnerability vuln = createTrendProjectAVulnerability();
+        // resolvedAt before createdAt is invalid and must be excluded from the resolved trend
+        createTrendIncident("Incident Invalid", IncidentStatus.RESOLVED, vuln,
+                LocalDateTime.of(2026, 1, 20, 10, 0), LocalDateTime.of(2026, 1, 15, 12, 0));
+
+        mockMvc.perform(get("/api/v1/dashboard/incident-trends")
+                        .header("Authorization", "Bearer " + tokenUserA)
+                        .param("startDate", "2026-01-01")
+                        .param("endDate", "2026-01-31")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.opened[19].count").value(1))
+                .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
     }
 }

@@ -5,6 +5,7 @@ import com.secureflow.secureflow_backend.common.util.DateRangeValidator;
 import com.secureflow.secureflow_backend.common.util.MttrCalculator;
 import com.secureflow.secureflow_backend.common.util.TrendCalculator;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
@@ -230,6 +231,80 @@ public class DashboardServiceImpl implements DashboardService {
         );
 
         return VulnerabilityTrendResponse.builder()
+                .opened(openedTrend)
+                .resolved(resolvedTrend)
+                .startDate(effectiveStartDate)
+                .endDate(effectiveEndDate)
+                .granularity(granularity.name())
+                .build();
+    }
+
+    @Override
+    public IncidentTrendResponse getIncidentTrends(LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+
+        // Get user's project IDs
+        List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
+
+        // Effective date range: when no date range is supplied, use the last 365 days
+        LocalDate effectiveStartDate = startDate != null ? startDate : LocalDate.now().minusYears(1);
+        LocalDate effectiveEndDate = endDate != null ? endDate : LocalDate.now();
+
+        // Determine granularity based on date range; default to MONTHLY for no date range
+        TrendCalculator.Granularity granularity;
+        if (startDate != null && endDate != null) {
+            granularity = TrendCalculator.determineGranularity(startDate, endDate);
+        } else {
+            granularity = TrendCalculator.Granularity.MONTHLY;
+        }
+
+        LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : effectiveStartDate.atStartOfDay();
+        // endDate is inclusive, so use start of next day as exclusive upper bound
+        LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : effectiveEndDate.plusDays(1).atStartOfDay();
+
+        // Incident has no status history, so opened/closed timestamps come from
+        // createdAt / resolvedAt columns and resolved trends represent the latest
+        // stored resolvedAt timestamp per incident (resolvedAt >= createdAt only).
+        List<LocalDateTime> openedTimestamps = List.of();
+        List<LocalDateTime> resolvedTimestamps = List.of();
+
+        if (!projectIds.isEmpty()) {
+            if (startDate != null && endDate != null) {
+                openedTimestamps = incidentRepository.findOpenedTimestampsByVulnerabilityProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
+                resolvedTimestamps = incidentRepository.findResolvedTimestampsByVulnerabilityProjectIdInAndResolvedAtBetween(projectIds, startDateTime, endDateTime);
+            } else {
+                openedTimestamps = incidentRepository.findOpenedTimestampsByVulnerabilityProjectIdIn(projectIds);
+                resolvedTimestamps = incidentRepository.findResolvedAtTimestampsByVulnerabilityProjectIdIn(projectIds);
+            }
+        }
+
+        // Calculate trends using the generic TrendCalculator overload, mapping to IncidentTrendResponse.TrendDataPoint
+        List<IncidentTrendResponse.TrendDataPoint> openedTrend = TrendCalculator.calculateTrend(
+                openedTimestamps,
+                effectiveStartDate,
+                effectiveEndDate,
+                granularity,
+                (periodStart, periodEnd, count) -> IncidentTrendResponse.TrendDataPoint.builder()
+                        .periodStart(periodStart)
+                        .periodEnd(periodEnd)
+                        .count(count)
+                        .build()
+        );
+        List<IncidentTrendResponse.TrendDataPoint> resolvedTrend = TrendCalculator.calculateTrend(
+                resolvedTimestamps,
+                effectiveStartDate,
+                effectiveEndDate,
+                granularity,
+                (periodStart, periodEnd, count) -> IncidentTrendResponse.TrendDataPoint.builder()
+                        .periodStart(periodStart)
+                        .periodEnd(periodEnd)
+                        .count(count)
+                        .build()
+        );
+
+        return IncidentTrendResponse.builder()
                 .opened(openedTrend)
                 .resolved(resolvedTrend)
                 .startDate(effectiveStartDate)

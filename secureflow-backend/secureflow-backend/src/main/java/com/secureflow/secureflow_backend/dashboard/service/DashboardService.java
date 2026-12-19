@@ -1,6 +1,7 @@
 package com.secureflow.secureflow_backend.dashboard.service;
 
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
 
 import java.time.LocalDate;
@@ -12,4 +13,6 @@ public interface DashboardService {
     DashboardResponse getDashboard(LocalDate startDate, LocalDate endDate);
 
     VulnerabilityTrendResponse getVulnerabilityTrends(LocalDate startDate, LocalDate endDate);
+
+    IncidentTrendResponse getIncidentTrends(LocalDate startDate, LocalDate endDate);
 }

@@ -95,19 +95,9 @@ public final class TrendCalculator {
             LocalDate endDate,
             Granularity granularity
     ) {
-        // Generate all periods
         List<Period> periods = generatePeriods(startDate, endDate, granularity);
+        Map<LocalDate, Long> counts = countTimestampsByPeriod(timestamps, startDate, endDate, granularity);
 
-        // Count timestamps per period
-        Map<LocalDate, Long> counts = timestamps.stream()
-                .map(LocalDateTime::toLocalDate)
-                .filter(d -> !d.isBefore(startDate) && !d.isAfter(endDate))
-                .collect(Collectors.groupingBy(
-                        d -> getPeriodStart(d, granularity),
-                        Collectors.counting()
-                ));
-
-        // Build response with zero counts for missing periods
         List<VulnerabilityTrendResponse.TrendDataPoint> result = new ArrayList<>();
         for (Period period : periods) {
             long count = counts.getOrDefault(period.start, 0L);
@@ -119,6 +109,70 @@ public final class TrendCalculator {
         }
 
         return result;
+    }
+
+    /**
+     * Mapper used by the generic {@link #calculateTrend(List, LocalDate, LocalDate, Granularity, TrendPointMapper)}
+     * overload to build a caller-supplied trend point type from a period and its count.
+     *
+     * @param <T> the trend point type produced by the mapper
+     */
+    @FunctionalInterface
+    public interface TrendPointMapper<T> {
+        T map(LocalDate periodStart, LocalDate periodEnd, long count);
+    }
+
+    /**
+     * Generic overload of {@link #calculateTrend(List, LocalDate, LocalDate, Granularity)} that lets callers
+     * produce trend points of any type (for example {@link IncidentTrendResponse.TrendDataPoint}) while reusing
+     * the same period generation, zero-count filling, and range-filtering logic.
+     *
+     * <p>This is backward compatible: the existing {@code VulnerabilityTrendResponse} overload is unchanged.
+     *
+     * @param timestamps  the event timestamps to bucket
+     * @param startDate   inclusive range start
+     * @param endDate     inclusive range end
+     * @param granularity DAILY, WEEKLY or MONTHLY
+     * @param mapper      maps each period (start, end, count) to a trend point of type T
+     * @param <T>         the trend point type
+     * @return one trend point per period in the range, including zero-count periods
+     */
+    public static <T> List<T> calculateTrend(
+            List<LocalDateTime> timestamps,
+            LocalDate startDate,
+            LocalDate endDate,
+            Granularity granularity,
+            TrendPointMapper<T> mapper
+    ) {
+        List<Period> periods = generatePeriods(startDate, endDate, granularity);
+        Map<LocalDate, Long> counts = countTimestampsByPeriod(timestamps, startDate, endDate, granularity);
+
+        List<T> result = new ArrayList<>();
+        for (Period period : periods) {
+            long count = counts.getOrDefault(period.start, 0L);
+            result.add(mapper.map(period.start, period.end, count));
+        }
+
+        return result;
+    }
+
+    /**
+     * Counts timestamps that fall within {@code [startDate, endDate]}, bucketed by their period start
+     * date for the given granularity.
+     */
+    private static Map<LocalDate, Long> countTimestampsByPeriod(
+            List<LocalDateTime> timestamps,
+            LocalDate startDate,
+            LocalDate endDate,
+            Granularity granularity
+    ) {
+        return timestamps.stream()
+                .map(LocalDateTime::toLocalDate)
+                .filter(d -> !d.isBefore(startDate) && !d.isAfter(endDate))
+                .collect(Collectors.groupingBy(
+                        d -> getPeriodStart(d, granularity),
+                        Collectors.counting()
+                ));
     }
 
     private record Period(LocalDate start, LocalDate end) {}
