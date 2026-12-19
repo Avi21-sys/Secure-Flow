@@ -58,8 +58,9 @@ public class Incident {
 
     @PrePersist
     public void onCreate(){
-
-        createdAt = LocalDateTime.now();
+        if (createdAt == null) {
+            createdAt = LocalDateTime.now();
+        }
 
         if(status == null){
             status = IncidentStatus.OPEN;

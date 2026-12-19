@@ -6,6 +6,7 @@ import com.secureflow.secureflow_backend.report.generator.CsvReportGenerator;
 import com.secureflow.secureflow_backend.report.generator.PdfReportGenerator;
 import com.secureflow.secureflow_backend.report.service.ReportService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -13,7 +14,10 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api/v1/reports")
@@ -33,12 +37,14 @@ public class ReportController {
             "hasAnyRole('ADMIN','ANALYST','MANAGER')"
     )
     public ResponseEntity<ApiResponse<ReportResponse>> generateProjectReport(
-            @PathVariable Long projectId
+            @PathVariable Long projectId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
     ){
 
 
         ReportResponse report =
-                reportService.generateSecurityReport(projectId);
+                reportService.generateSecurityReport(projectId, startDate, endDate);
 
 
 
@@ -63,15 +69,19 @@ public class ReportController {
     @GetMapping("/project/{projectId}/pdf")
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
     public ResponseEntity<byte[]> downloadPdf(
-            @PathVariable Long projectId
+            @PathVariable Long projectId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
     ){
 
+
         ReportResponse report =
-                reportService.generateSecurityReport(projectId);
+                reportService.generateSecurityReport(projectId, startDate, endDate);
 
 
         byte[] pdf =
                 pdfGenerator.generate(report);
+
 
 
         return ResponseEntity.ok()
@@ -89,15 +99,19 @@ public class ReportController {
     @GetMapping("/project/{projectId}/csv")
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
     public ResponseEntity<byte[]> downloadCsv(
-            @PathVariable Long projectId
+            @PathVariable Long projectId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
     ){
 
+
         ReportResponse report =
-                reportService.generateSecurityReport(projectId);
+                reportService.generateSecurityReport(projectId, startDate, endDate);
 
 
         byte[] csv =
                 csvGenerator.generate(report);
+
 
 
         return ResponseEntity.ok()

@@ -1,6 +1,8 @@
 package com.secureflow.secureflow_backend.dashboard.service;
 
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
+import com.secureflow.secureflow_backend.common.util.DateRangeValidator;
+import com.secureflow.secureflow_backend.common.util.MttrCalculator;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
@@ -12,6 +14,8 @@ import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityR
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
@@ -31,10 +35,14 @@ public class DashboardServiceImpl implements DashboardService {
 
     @Override
     public DashboardResponse getDashboard() {
-        Long currentUserId = SecurityUtils.getCurrentUserId();
+        return getDashboard(null, null);
+    }
 
-        // Get user's organization IDs
-        List<Long> orgIds = organizationMembershipService.getUserOrganizationIds(currentUserId);
+    @Override
+    public DashboardResponse getDashboard(LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         // Get user's project IDs
         List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
@@ -52,60 +60,85 @@ public class DashboardServiceImpl implements DashboardService {
                     .openIncidents(0L)
                     .resolvedIncidents(0L)
                     .riskScore(100.0)
+                    .vulnerabilityMttrHours(0.0)
+                    .incidentMttrHours(0.0)
                     .build();
         }
 
+        // totalProjects is independent of date range
         long totalProjects = projectRepository.countByIdIn(projectIds);
 
-        long totalVulnerabilities = vulnerabilityRepository.countByProjectIdIn(projectIds);
+        LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : null;
+        // endDate is inclusive, so use start of next day as exclusive upper bound
+        LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : null;
 
-        long critical = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.CRITICAL);
+        long totalVulnerabilities;
+        long critical;
+        long high;
+        long medium;
+        long low;
 
-        long high = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.HIGH);
+        long totalIncidents;
+        long openIncidents;
+        long resolvedIncidents;
 
-        long medium = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.MEDIUM);
+        double vulnerabilityMttrHours;
+        double incidentMttrHours;
 
-        long low = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.LOW);
+        if (startDateTime != null && endDateTime != null) {
+            // Date range filtering enabled
+            totalVulnerabilities = vulnerabilityRepository.countByProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
+            critical = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.CRITICAL, startDateTime, endDateTime);
+            high = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.HIGH, startDateTime, endDateTime);
+            medium = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.MEDIUM, startDateTime, endDateTime);
+            low = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.LOW, startDateTime, endDateTime);
 
-        long totalIncidents = incidentRepository.countByVulnerabilityProjectIdIn(projectIds);
+            totalIncidents = incidentRepository.countByVulnerabilityProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
+            openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatusAndCreatedAtBetween(projectIds, IncidentStatus.OPEN, startDateTime, endDateTime);
+            resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatusAndCreatedAtBetween(projectIds, IncidentStatus.RESOLVED, startDateTime, endDateTime);
 
-        long openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.OPEN);
+            // MTTR calculations using projection queries (read-only, no entity hydration)
+            List<Object[]> vulnTimestamps = vulnerabilityRepository.findResolvedTimestampsByProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
+            List<Object[]> incidentTimestamps = incidentRepository.findResolvedTimestampsByVulnerabilityProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
 
-        long resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.RESOLVED);
+            vulnerabilityMttrHours = MttrCalculator.calculateMttrHours(vulnTimestamps);
+            incidentMttrHours = MttrCalculator.calculateMttrHours(incidentTimestamps);
+        } else {
+            // No date range - use existing behavior
+            totalVulnerabilities = vulnerabilityRepository.countByProjectIdIn(projectIds);
+            critical = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.CRITICAL);
+            high = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.HIGH);
+            medium = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.MEDIUM);
+            low = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.LOW);
 
+            totalIncidents = incidentRepository.countByVulnerabilityProjectIdIn(projectIds);
+            openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.OPEN);
+            resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.RESOLVED);
 
-        double riskScore =
-                calculateRiskScore(
-                        critical,
-                        high,
-                        medium
-                );
+            // MTTR calculations using projection queries (read-only, no entity hydration)
+            List<Object[]> vulnTimestamps = vulnerabilityRepository.findResolvedTimestampsByProjectIdIn(projectIds);
+            List<Object[]> incidentTimestamps = incidentRepository.findResolvedTimestampsByVulnerabilityProjectIdIn(projectIds);
 
+            vulnerabilityMttrHours = MttrCalculator.calculateMttrHours(vulnTimestamps);
+            incidentMttrHours = MttrCalculator.calculateMttrHours(incidentTimestamps);
+        }
+
+        double riskScore = calculateRiskScore(critical, high, medium);
 
         return DashboardResponse.builder()
-
                 .totalProjects(totalProjects)
-
                 .totalVulnerabilities(totalVulnerabilities)
-
                 .criticalVulnerabilities(critical)
-
                 .highVulnerabilities(high)
-
                 .mediumVulnerabilities(medium)
-
                 .lowVulnerabilities(low)
-
                 .totalIncidents(totalIncidents)
-
                 .openIncidents(openIncidents)
-
                 .resolvedIncidents(resolvedIncidents)
-
                 .riskScore(riskScore)
-
+                .vulnerabilityMttrHours(vulnerabilityMttrHours)
+                .incidentMttrHours(incidentMttrHours)
                 .build();
-
     }
 
 

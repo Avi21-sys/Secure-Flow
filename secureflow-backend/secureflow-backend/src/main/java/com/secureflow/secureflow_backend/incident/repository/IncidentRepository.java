@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSpecificationExecutor<Incident> {
@@ -37,4 +38,31 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
     long countByVulnerabilityProjectIdIn(List<Long> projectIds);
 
     long countByVulnerabilityProjectIdInAndStatus(List<Long> projectIds, IncidentStatus status);
+
+    @Query("SELECT COUNT(i) FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.createdAt >= :startDate AND i.createdAt < :endDate")
+    long countByVulnerabilityProjectIdInAndCreatedAtBetween(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
+
+    @Query("SELECT COUNT(i) FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.status = :status AND i.createdAt >= :startDate AND i.createdAt < :endDate")
+    long countByVulnerabilityProjectIdInAndStatusAndCreatedAtBetween(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("status") IncidentStatus status,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
+
+    @Query("SELECT i.createdAt, i.resolvedAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.createdAt IS NOT NULL AND i.resolvedAt IS NOT NULL AND i.resolvedAt >= i.createdAt")
+    List<Object[]> findResolvedTimestampsByVulnerabilityProjectIdIn(
+            @Param("projectIds") List<Long> projectIds
+    );
+
+    @Query("SELECT i.createdAt, i.resolvedAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.createdAt IS NOT NULL AND i.resolvedAt IS NOT NULL AND i.resolvedAt >= i.createdAt AND i.createdAt >= :startDate AND i.createdAt < :endDate")
+    List<Object[]> findResolvedTimestampsByVulnerabilityProjectIdInAndCreatedAtBetween(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
 }

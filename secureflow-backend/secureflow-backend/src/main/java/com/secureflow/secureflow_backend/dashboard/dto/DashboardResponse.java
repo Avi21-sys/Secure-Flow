@@ -37,4 +37,8 @@ public class DashboardResponse {
 
 
     private double riskScore;
+
+    private double vulnerabilityMttrHours;
+
+    private double incidentMttrHours;
 }

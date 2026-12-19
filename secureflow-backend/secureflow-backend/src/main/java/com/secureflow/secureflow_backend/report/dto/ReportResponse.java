@@ -33,5 +33,9 @@ public class ReportResponse {
 
     private double riskScore;
 
+    private double vulnerabilityMttrHours;
+
+    private double incidentMttrHours;
+
     private LocalDateTime generatedAt;
 }
