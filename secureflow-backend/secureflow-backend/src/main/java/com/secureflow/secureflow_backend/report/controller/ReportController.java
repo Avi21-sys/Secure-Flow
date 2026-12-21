@@ -1,6 +1,7 @@
 package com.secureflow.secureflow_backend.report.controller;
 
 import com.secureflow.secureflow_backend.common.response.ApiResponse;
+import com.secureflow.secureflow_backend.report.dto.OrganizationReportResponse;
 import com.secureflow.secureflow_backend.report.dto.ReportResponse;
 import com.secureflow.secureflow_backend.report.generator.CsvReportGenerator;
 import com.secureflow.secureflow_backend.report.generator.PdfReportGenerator;
@@ -31,7 +32,6 @@ public class ReportController {
     private  final CsvReportGenerator csvGenerator;
 
 
-
     @GetMapping("/project/{projectId}")
     @PreAuthorize(
             "hasAnyRole('ADMIN','ANALYST','MANAGER')"
@@ -41,6 +41,7 @@ public class ReportController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
     ){
+
 
 
         ReportResponse report =
@@ -66,6 +67,39 @@ public class ReportController {
 
     }
 
+    @GetMapping("/organization/{organizationId}")
+    @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
+    public ResponseEntity<ApiResponse<OrganizationReportResponse>> generateOrganizationReport(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ){
+
+
+
+        OrganizationReportResponse report =
+                reportService.generateOrganizationReport(organizationId, startDate, endDate);
+
+
+
+        return ResponseEntity.ok(
+
+                ApiResponse.<OrganizationReportResponse>builder()
+
+                        .success(true)
+
+                        .message(
+                                "Organization security report generated successfully"
+                        )
+
+                        .data(report)
+
+                        .build()
+
+        );
+
+    }
+
     @GetMapping("/project/{projectId}/pdf")
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
     public ResponseEntity<byte[]> downloadPdf(
@@ -75,8 +109,10 @@ public class ReportController {
     ){
 
 
+
         ReportResponse report =
                 reportService.generateSecurityReport(projectId, startDate, endDate);
+
 
 
         byte[] pdf =
@@ -96,6 +132,38 @@ public class ReportController {
 
     }
 
+    @GetMapping("/organization/{organizationId}/pdf")
+    @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
+    public ResponseEntity<byte[]> downloadOrganizationPdf(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ){
+
+
+
+        OrganizationReportResponse report =
+                reportService.generateOrganizationReport(organizationId, startDate, endDate);
+
+
+
+        byte[] pdf =
+                pdfGenerator.generate(report);
+
+
+
+        return ResponseEntity.ok()
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=organization-report.pdf"
+                )
+                .contentType(
+                        MediaType.APPLICATION_PDF
+                )
+                .body(pdf);
+
+    }
+
     @GetMapping("/project/{projectId}/csv")
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST','MANAGER')")
     public ResponseEntity<byte[]> downloadCsv(
@@ -105,8 +173,10 @@ public class ReportController {
     ){
 
 
+
         ReportResponse report =
                 reportService.generateSecurityReport(projectId, startDate, endDate);
+
 
 
         byte[] csv =

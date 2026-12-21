@@ -1461,10 +1461,11 @@ class DashboardControllerIntegrationTest {
         updateIncidentStatus(incident.getId(), IncidentStatus.OPEN);
 
         // The retained resolvedAt (today) must appear in the resolved trend
+        LocalDate today = LocalDate.now();
         mockMvc.perform(get("/api/v1/dashboard/incident-trends")
                         .header("Authorization", "Bearer " + tokenUserA)
-                        .param("startDate", "2026-12-19")
-                        .param("endDate", "2026-12-19")
+                        .param("startDate", today.toString())
+                        .param("endDate", today.toString())
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.resolved[0].count").value(1));
@@ -1482,10 +1483,11 @@ class DashboardControllerIntegrationTest {
         updateIncidentStatus(incident.getId(), IncidentStatus.RESOLVED);
 
         // Only the latest resolvedAt (today) is represented, as one event
+        LocalDate today = LocalDate.now();
         mockMvc.perform(get("/api/v1/dashboard/incident-trends")
                         .header("Authorization", "Bearer " + tokenUserA)
-                        .param("startDate", "2026-12-19")
-                        .param("endDate", "2026-12-19")
+                        .param("startDate", today.toString())
+                        .param("endDate", today.toString())
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.resolved.length()").value(1))
@@ -1520,10 +1522,11 @@ class DashboardControllerIntegrationTest {
                 .andExpect(jsonPath("$.data.resolved[*].count", hasItems(0)));
 
         // Today range shows 1 (refreshed resolvedAt)
+        LocalDate today = LocalDate.now();
         mockMvc.perform(get("/api/v1/dashboard/incident-trends")
                         .header("Authorization", "Bearer " + tokenUserA)
-                        .param("startDate", "2026-12-19")
-                        .param("endDate", "2026-12-19")
+                        .param("startDate", today.toString())
+                        .param("endDate", today.toString())
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.resolved[0].count").value(1));
@@ -2032,10 +2035,11 @@ class DashboardControllerIntegrationTest {
         updateIncidentStatus(incident.getId(), IncidentStatus.OPEN);
 
         // The retained resolvedAt (today) must appear in the resolved trend
+        LocalDate today = LocalDate.now();
         mockMvc.perform(get("/api/v1/dashboard/organization/" + orgA.getId() + "/incident-trends")
                         .header("Authorization", "Bearer " + tokenUserA)
-                        .param("startDate", "2026-12-19")
-                        .param("endDate", "2026-12-19")
+                        .param("startDate", today.toString())
+                        .param("endDate", today.toString())
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.resolved[0].count").value(1));
