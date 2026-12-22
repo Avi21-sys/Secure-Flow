@@ -1,11 +1,14 @@
 package com.secureflow.secureflow_backend.dashboard.service;
 
+import com.secureflow.secureflow_backend.common.response.ApiResponse;
 import com.secureflow.secureflow_backend.common.security.SecurityUtils;
 import com.secureflow.secureflow_backend.common.util.DateRangeValidator;
 import com.secureflow.secureflow_backend.common.util.MttrCalculator;
 import com.secureflow.secureflow_backend.common.util.TrendCalculator;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingProjectionDto;
+import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
@@ -13,14 +16,18 @@ import com.secureflow.secureflow_backend.organization.service.OrganizationMember
 import com.secureflow.secureflow_backend.project.repository.ProjectRepository;
 import com.secureflow.secureflow_backend.project.service.ProjectMembershipService;
 import com.secureflow.secureflow_backend.vulnerability.entity.Severity;
+import com.secureflow.secureflow_backend.vulnerability.entity.VulnerabilityStatus;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityRespository;
 import com.secureflow.secureflow_backend.vulnerability.repository.VulnerabilityStatusHistoryRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.List;
+import java.util.*;
+import java.util.Arrays;
 import java.util.stream.Collectors;
 
 @Service
@@ -155,7 +162,6 @@ public class DashboardServiceImpl implements DashboardService {
             long medium
     ){
 
-
         double risk =
                 (critical * 5)
                         +
@@ -176,6 +182,7 @@ public class DashboardServiceImpl implements DashboardService {
         return score;
 
     }
+
 
     @Override
     public VulnerabilityTrendResponse getVulnerabilityTrends(LocalDate startDate, LocalDate endDate) {
@@ -332,35 +339,44 @@ public class DashboardServiceImpl implements DashboardService {
                 .build();
     }
 
-    /**
-     * Validates that the current user is a member of the specified organization.
-     * Throws ForbiddenException if not a member.
-     */
-    private void validateOrganizationMembership(Long organizationId) {
+    @Override
+    public VulnerabilityAgingResponse getVulnerabilityAging(LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
         Long currentUserId = SecurityUtils.getCurrentUserId();
-        if (!organizationMembershipService.isUserMemberOfOrganization(currentUserId, organizationId)) {
-            throw new com.secureflow.secureflow_backend.common.exception.ForbiddenException(
-                    "You are not a member of this organization"
-            );
-        }
+        // Get user's project IDs - matches DashboardServiceImpl.getDashboard() scope
+        List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
+
+        // Use a consistent reference time so records near bucket boundaries
+        // are classified consistently during one response
+        LocalDateTime now = LocalDateTime.now();
+
+        return calculateVulnerabilityAging(projectIds, now, startDate, endDate);
     }
 
-    /**
-     * Retrieves project IDs for the given organization.
-     * Returns empty list if organization has no projects.
-     */
-    private List<Long> getProjectIdsForOrganization(Long organizationId) {
-        return projectRepository.findByOrganizationId(organizationId)
-                .stream()
-                .map(project -> project.getId())
-                .collect(Collectors.toList());
+    @Override
+    public VulnerabilityAgingResponse getOrganizationVulnerabilityAging(Long organizationId, LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        // Validate organization membership first
+        validateOrganizationMembership(organizationId);
+
+        // Get project IDs for the organization - matches
+        // DashboardServiceImpl.getOrganizationDashboard() scope
+        List<Long> projectIds = getProjectIdsForOrganization(organizationId);
+
+        // Use a consistent reference time so records near bucket boundaries
+        // are classified consistently during one response
+        LocalDateTime now = LocalDateTime.now();
+
+        return calculateVulnerabilityAging(projectIds, now, startDate, endDate);
     }
 
     @Override
     public DashboardResponse getOrganizationDashboard(Long organizationId, LocalDate startDate, LocalDate endDate) {
         DateRangeValidator.validate(startDate, endDate);
 
-        // Validate organization membership
+        // Validate organization membership first
         validateOrganizationMembership(organizationId);
 
         // Get project IDs for the organization
@@ -384,12 +400,10 @@ public class DashboardServiceImpl implements DashboardService {
                     .build();
         }
 
-        // totalProjects is independent of date range
-        long totalProjects = projectRepository.countByIdIn(projectIds);
-
         LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : null;
-        // endDate is inclusive, so use start of next day as exclusive upper bound
         LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : null;
+
+        long totalProjects = projectRepository.countByIdIn(projectIds);
 
         long totalVulnerabilities;
         long critical;
@@ -405,7 +419,6 @@ public class DashboardServiceImpl implements DashboardService {
         double incidentMttrHours;
 
         if (startDateTime != null && endDateTime != null) {
-            // Date range filtering enabled
             totalVulnerabilities = vulnerabilityRepository.countByProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
             critical = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.CRITICAL, startDateTime, endDateTime);
             high = vulnerabilityRepository.countByProjectIdInAndSeverityAndCreatedAtBetween(projectIds, Severity.HIGH, startDateTime, endDateTime);
@@ -416,14 +429,12 @@ public class DashboardServiceImpl implements DashboardService {
             openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatusAndCreatedAtBetween(projectIds, IncidentStatus.OPEN, startDateTime, endDateTime);
             resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatusAndCreatedAtBetween(projectIds, IncidentStatus.RESOLVED, startDateTime, endDateTime);
 
-            // MTTR calculations using projection queries (read-only, no entity hydration)
             List<Object[]> vulnTimestamps = vulnerabilityRepository.findResolvedTimestampsByProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
             List<Object[]> incidentTimestamps = incidentRepository.findResolvedTimestampsByVulnerabilityProjectIdInAndCreatedAtBetween(projectIds, startDateTime, endDateTime);
 
             vulnerabilityMttrHours = MttrCalculator.calculateMttrHours(vulnTimestamps);
             incidentMttrHours = MttrCalculator.calculateMttrHours(incidentTimestamps);
         } else {
-            // No date range - use existing behavior
             totalVulnerabilities = vulnerabilityRepository.countByProjectIdIn(projectIds);
             critical = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.CRITICAL);
             high = vulnerabilityRepository.countByProjectIdInAndSeverity(projectIds, Severity.HIGH);
@@ -434,7 +445,6 @@ public class DashboardServiceImpl implements DashboardService {
             openIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.OPEN);
             resolvedIncidents = incidentRepository.countByVulnerabilityProjectIdInAndStatus(projectIds, IncidentStatus.RESOLVED);
 
-            // MTTR calculations using projection queries (read-only, no entity hydration)
             List<Object[]> vulnTimestamps = vulnerabilityRepository.findResolvedTimestampsByProjectIdIn(projectIds);
             List<Object[]> incidentTimestamps = incidentRepository.findResolvedTimestampsByVulnerabilityProjectIdIn(projectIds);
 
@@ -464,7 +474,7 @@ public class DashboardServiceImpl implements DashboardService {
     public VulnerabilityTrendResponse getOrganizationVulnerabilityTrends(Long organizationId, LocalDate startDate, LocalDate endDate) {
         DateRangeValidator.validate(startDate, endDate);
 
-        // Validate organization membership
+        // Validate organization membership first
         validateOrganizationMembership(organizationId);
 
         // Get project IDs for the organization
@@ -475,7 +485,6 @@ public class DashboardServiceImpl implements DashboardService {
         if (startDate != null && endDate != null) {
             granularity = TrendCalculator.determineGranularity(startDate, endDate);
         } else {
-            // Default to monthly for no date range (show all history)
             granularity = TrendCalculator.Granularity.MONTHLY;
         }
 
@@ -483,27 +492,22 @@ public class DashboardServiceImpl implements DashboardService {
         LocalDate effectiveEndDate = endDate != null ? endDate : LocalDate.now();
 
         LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : effectiveStartDate.atStartOfDay();
-        // endDate is inclusive, so use start of next day as exclusive upper bound
         LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : effectiveEndDate.plusDays(1).atStartOfDay();
 
-        // If organization has no projects, return empty trends
-        List<LocalDateTime> openedTimestamps = List.of();
-        List<LocalDateTime> resolvedTimestamps = List.of();
+        // Fetch opened timestamps (vulnerabilities created)
+        List<LocalDateTime> openedTimestamps;
+        if (startDate != null && endDate != null) {
+            openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
+        } else {
+            openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIds(projectIds);
+        }
 
-        if (!projectIds.isEmpty()) {
-            // Fetch opened timestamps (vulnerabilities created)
-            if (startDate != null && endDate != null) {
-                openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
-            } else {
-                openedTimestamps = vulnerabilityRepository.findOpenedTimestampsByProjectIds(projectIds);
-            }
-
-            // Fetch resolved timestamps from status history (transitions to RESOLVED)
-            if (startDate != null && endDate != null) {
-                resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
-            } else {
-                resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIds(projectIds);
-            }
+        // Fetch resolved timestamps from status history (transitions to RESOLVED)
+        List<LocalDateTime> resolvedTimestamps;
+        if (startDate != null && endDate != null) {
+            resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIdsAndDateRange(projectIds, startDateTime, endDateTime);
+        } else {
+            resolvedTimestamps = vulnerabilityStatusHistoryRepository.findResolvedTimestampsByProjectIds(projectIds);
         }
 
         // Calculate trends using the calculator
@@ -527,7 +531,7 @@ public class DashboardServiceImpl implements DashboardService {
     public IncidentTrendResponse getOrganizationIncidentTrends(Long organizationId, LocalDate startDate, LocalDate endDate) {
         DateRangeValidator.validate(startDate, endDate);
 
-        // Validate organization membership
+        // Validate organization membership first
         validateOrganizationMembership(organizationId);
 
         // Get project IDs for the organization
@@ -546,7 +550,6 @@ public class DashboardServiceImpl implements DashboardService {
         }
 
         LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : effectiveStartDate.atStartOfDay();
-        // endDate is inclusive, so use start of next day as exclusive upper bound
         LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : effectiveEndDate.plusDays(1).atStartOfDay();
 
         // Incident has no status history, so opened/closed timestamps come from
@@ -596,5 +599,193 @@ public class DashboardServiceImpl implements DashboardService {
                 .endDate(effectiveEndDate)
                 .granularity(granularity.name())
                 .build();
+    }
+
+    /**
+     * Shared calculation method for vulnerability aging metrics.
+     * Computes bucket counts, severity breakdown, oldest and average age.
+     * Handles empty project ID list without executing an IN query.
+     */
+    private VulnerabilityAgingResponse calculateVulnerabilityAging(
+            List<Long> projectIds,
+            LocalDateTime now,
+            LocalDate startDate,
+            LocalDate endDate
+    ) {
+        VulnerabilityAgingResponse response = VulnerabilityAgingResponse.zeroResponse();
+
+        // If no project IDs, return zero response (no need to execute IN query)
+        if (projectIds == null || projectIds.isEmpty()) {
+            return response;
+        }
+
+        LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : null;
+        LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : null;
+
+        // Fetch unresolved (NOT RESOLVED, NOT CLOSED) vulnerabilities with severity
+        // using the repository projection query
+        List<VulnerabilityAgingProjectionDto> agingData;
+        if (startDateTime != null && endDateTime != null) {
+            agingData = vulnerabilityRepository.findUnresolvedSeverityByProjectIdsInAndDateRange(
+                    projectIds,
+                    List.of(VulnerabilityStatus.RESOLVED, VulnerabilityStatus.CLOSED),
+                    startDateTime,
+                    endDateTime
+            );
+        } else {
+            agingData = vulnerabilityRepository.findUnresolvedSeverityByProjectIdsInAndDateRange(
+                    projectIds,
+                    List.of(VulnerabilityStatus.RESOLVED, VulnerabilityStatus.CLOSED),
+                    null,
+                    null
+            );
+        }
+
+        // Bucket counts: 0-7, 8-30, 31-60, 61-90, over-90
+        long[] bucketCounts = {0L, 0L, 0L, 0L, 0L};
+        // Severity bucket counts: [severityIndex][bucketIndex]
+        long[][] severityBucketCounts = new long[4][5];
+        // Initialize severity bucket counts
+        Arrays.fill(severityBucketCounts[0], 0L);
+        Arrays.fill(severityBucketCounts[1], 0L);
+        Arrays.fill(severityBucketCounts[2], 0L);
+        Arrays.fill(severityBucketCounts[3], 0L);
+
+        long oldestAgeDays = 0;
+        long totalAgeDays = 0;
+        long ageCount = 0;
+
+        // Severity index mapping: CRITICAL=0, HIGH=1, MEDIUM=2, LOW=3
+        String[] severityNames = {"CRITICAL", "HIGH", "MEDIUM", "LOW"};
+
+        for (VulnerabilityAgingProjectionDto record : agingData) {
+            LocalDateTime createdAt = record.getCreatedAt();
+            Severity severity = record.getSeverity();
+
+            // Clamp negative ages (future createdAt) to zero
+            long ageDays;
+            if (createdAt.isAfter(now)) {
+                ageDays = 0;
+            } else {
+                // Completed elapsed days
+                ageDays = now.toLocalDate().toEpochDay() - createdAt.toLocalDate().toEpochDay();
+            }
+
+            // Update oldest age
+            if (ageCount == 0 || ageDays > oldestAgeDays) {
+                oldestAgeDays = ageDays;
+            }
+
+            // Add to total for average
+            totalAgeDays += ageDays;
+            ageCount++;
+
+            // Assign to bucket based on completed days
+            if (ageDays <= 7) {
+                bucketCounts[0]++;
+                // Add to severity bucket
+                int sevIndex = getSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][0]++;
+                }
+            } else if (ageDays <= 30) {
+                bucketCounts[1]++;
+                int sevIndex = getSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][1]++;
+                }
+            } else if (ageDays <= 60) {
+                bucketCounts[2]++;
+                int sevIndex = getSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][2]++;
+                }
+            } else if (ageDays <= 90) {
+                bucketCounts[3]++;
+                int sevIndex = getSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][3]++;
+                }
+            } else {
+                // over-90-days
+                bucketCounts[4]++;
+                int sevIndex = getSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][4]++;
+                }
+            }
+        }
+
+        // Set bucket counts on response
+        response.getAgingBuckets().put("0-7 days", bucketCounts[0]);
+        response.getAgingBuckets().put("8-30 days", bucketCounts[1]);
+        response.getAgingBuckets().put("31-60 days", bucketCounts[2]);
+        response.getAgingBuckets().put("61-90 days", bucketCounts[3]);
+        response.getAgingBuckets().put("over-90-days", bucketCounts[4]);
+
+        // Set severity bucket counts on response
+        for (int i = 0; i < severityNames.length; i++) {
+            String sevName = severityNames[i];
+            Map<String, Long> severityBuckets = new LinkedHashMap<>();
+            severityBuckets.put("0-7 days", severityBucketCounts[i][0]);
+            severityBuckets.put("8-30 days", severityBucketCounts[i][1]);
+            severityBuckets.put("31-60 days", severityBucketCounts[i][2]);
+            severityBuckets.put("61-90 days", severityBucketCounts[i][3]);
+            severityBuckets.put("over-90-days", severityBucketCounts[i][4]);
+            response.getAgingBucketsBySeverity().put(sevName, severityBuckets);
+        }
+
+        // Set oldest and average age
+        response.setOldestUnresolvedAgeDays(oldestAgeDays);
+        if (ageCount > 0) {
+            double averageDays = (double) totalAgeDays / ageCount;
+            // Round to two decimal places using BigDecimal
+            BigDecimal avg = BigDecimal.valueOf(averageDays)
+                    .setScale(2, RoundingMode.HALF_UP);
+            response.setAverageUnresolvedAgeDays(avg.doubleValue());
+        } else {
+            response.setAverageUnresolvedAgeDays(0.0);
+        }
+
+        response.setTotalUnresolvedVulnerabilities(ageCount);
+
+        return response;
+    }
+
+    /**
+     * Get the severity index for a given vulnerability severity.
+     * Maps Severity enum to 0=CRITICAL, 1=HIGH, 2=MEDIUM, 3=LOW.
+     */
+    private int getSeverityIndex(Severity severity, String[] severityNames) {
+        for (int i = 0; i < severityNames.length; i++) {
+            if (severityNames[i].equals(severity.name())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Validates that the current user is a member of the specified organization.
+     * Throws ForbiddenException if not a member.
+     */
+    private void validateOrganizationMembership(Long organizationId) {
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        if (!organizationMembershipService.isUserMemberOfOrganization(currentUserId, organizationId)) {
+            throw new com.secureflow.secureflow_backend.common.exception.ForbiddenException(
+                    "You are not a member of this organization"
+            );
+        }
+    }
+
+    /**
+     * Retrieves project IDs for the given organization.
+     * Returns empty list if organization has no projects.
+     */
+    private List<Long> getProjectIdsForOrganization(Long organizationId) {
+        return projectRepository.findByOrganizationId(organizationId)
+                .stream()
+                .map(project -> project.getId())
+                .collect(Collectors.toList());
     }
 }
