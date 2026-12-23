@@ -2,6 +2,7 @@ package com.secureflow.secureflow_backend.dashboard.controller;
 
 import com.secureflow.secureflow_backend.common.response.ApiResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
@@ -187,6 +188,47 @@ public class DashboardController {
                 ApiResponse.<VulnerabilityAgingResponse>builder()
                         .success(true)
                         .message("Organization vulnerability aging metrics fetched successfully")
+                        .data(aging)
+                        .build()
+        );
+    }
+
+    @GetMapping("/incident-aging")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<IncidentAgingResponse>> getIncidentAging(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        IncidentAgingResponse aging = dashboardService.getIncidentAging(startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<IncidentAgingResponse>builder()
+                        .success(true)
+                        .message("Incident aging metrics fetched successfully")
+                        .data(aging)
+                        .build()
+        );
+    }
+
+    @GetMapping("/organization/{organizationId}/incident-aging")
+    @PreAuthorize(
+            "hasAnyRole('ADMIN','ANALYST','MANAGER')"
+    )
+    public ResponseEntity<ApiResponse<IncidentAgingResponse>> getOrganizationIncidentAging(
+            @PathVariable Long organizationId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate
+    ) {
+
+        IncidentAgingResponse aging = dashboardService.getOrganizationIncidentAging(organizationId, startDate, endDate);
+
+        return ResponseEntity.ok(
+                ApiResponse.<IncidentAgingResponse>builder()
+                        .success(true)
+                        .message("Organization incident aging metrics fetched successfully")
                         .data(aging)
                         .build()
         );

@@ -2,6 +2,7 @@ package com.secureflow.secureflow_backend.dashboard.service;
 
 import com.secureflow.secureflow_backend.common.response.ApiResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
@@ -30,4 +31,9 @@ public interface DashboardService {
     VulnerabilityAgingResponse getVulnerabilityAging(LocalDate startDate, LocalDate endDate);
 
     VulnerabilityAgingResponse getOrganizationVulnerabilityAging(Long organizationId, LocalDate startDate, LocalDate endDate);
+
+    // Incident aging methods
+    IncidentAgingResponse getIncidentAging(LocalDate startDate, LocalDate endDate);
+
+    IncidentAgingResponse getOrganizationIncidentAging(Long organizationId, LocalDate startDate, LocalDate endDate);
 }

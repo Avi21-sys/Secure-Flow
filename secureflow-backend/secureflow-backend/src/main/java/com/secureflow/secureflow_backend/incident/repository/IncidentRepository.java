@@ -1,5 +1,6 @@
 package com.secureflow.secureflow_backend.incident.repository;
 
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingProjectionDto;
 import com.secureflow.secureflow_backend.incident.entity.Incident;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -88,5 +89,22 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
     @Query("SELECT i.resolvedAt FROM Incident i WHERE i.vulnerability.project.id IN :projectIds AND i.resolvedAt IS NOT NULL AND i.resolvedAt >= i.createdAt")
     List<LocalDateTime> findResolvedAtTimestampsByVulnerabilityProjectIdIn(
             @Param("projectIds") List<Long> projectIds
+    );
+
+    @Query("""
+        SELECT NEW com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingProjectionDto(
+            i.createdAt, i.severity
+        )
+        FROM Incident i
+        WHERE i.vulnerability.project.id IN :projectIds
+        AND i.status NOT IN :resolvedStatuses
+        AND (:startDate IS NULL OR i.createdAt >= :startDate)
+        AND (:endDate IS NULL OR i.createdAt < :endDate)
+        """)
+    List<IncidentAgingProjectionDto> findUnresolvedSeverityByProjectIdsInAndDateRange(
+            @Param("projectIds") List<Long> projectIds,
+            @Param("resolvedStatuses") List<IncidentStatus> resolvedStatuses,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
     );
 }

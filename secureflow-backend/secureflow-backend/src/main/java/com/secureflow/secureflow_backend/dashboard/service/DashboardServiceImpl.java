@@ -6,10 +6,13 @@ import com.secureflow.secureflow_backend.common.util.DateRangeValidator;
 import com.secureflow.secureflow_backend.common.util.MttrCalculator;
 import com.secureflow.secureflow_backend.common.util.TrendCalculator;
 import com.secureflow.secureflow_backend.dashboard.dto.DashboardResponse;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingProjectionDto;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.IncidentTrendResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingProjectionDto;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityAgingResponse;
 import com.secureflow.secureflow_backend.dashboard.dto.VulnerabilityTrendResponse;
+import com.secureflow.secureflow_backend.incident.entity.IncidentSeverity;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import com.secureflow.secureflow_backend.incident.repository.IncidentRepository;
 import com.secureflow.secureflow_backend.organization.service.OrganizationMembershipService;
@@ -787,5 +790,222 @@ public class DashboardServiceImpl implements DashboardService {
                 .stream()
                 .map(project -> project.getId())
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    public IncidentAgingResponse getIncidentAging(LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        Long currentUserId = SecurityUtils.getCurrentUserId();
+        // Get user's project IDs - matches DashboardServiceImpl.getDashboard() scope
+        List<Long> projectIds = projectMembershipService.getUserProjectIds(currentUserId);
+
+        // Use a consistent reference time so records near bucket boundaries
+        // are classified consistently during one response
+        LocalDateTime now = LocalDateTime.now();
+
+        return calculateIncidentAging(projectIds, now, startDate, endDate);
+    }
+
+    @Override
+    public IncidentAgingResponse getOrganizationIncidentAging(Long organizationId, LocalDate startDate, LocalDate endDate) {
+        DateRangeValidator.validate(startDate, endDate);
+
+        // Validate organization membership first
+        validateOrganizationMembership(organizationId);
+
+        // Get project IDs for the organization - matches
+        // DashboardServiceImpl.getOrganizationDashboard() scope
+        List<Long> projectIds = getProjectIdsForOrganization(organizationId);
+
+        // Use a consistent reference time so records near bucket boundaries
+        // are classified consistently during one response
+        LocalDateTime now = LocalDateTime.now();
+
+        return calculateIncidentAging(projectIds, now, startDate, endDate);
+    }
+
+    /**
+     * Shared calculation method for incident aging metrics.
+     * Computes bucket counts, severity breakdown, oldest and average age.
+     * Handles empty project ID list without executing an IN query.
+     */
+    private IncidentAgingResponse calculateIncidentAging(
+            List<Long> projectIds,
+            LocalDateTime now,
+            LocalDate startDate,
+            LocalDate endDate
+    ) {
+        IncidentAgingResponse response = IncidentAgingResponse.zeroResponse();
+
+        // If no project IDs, return zero response (no need to execute IN query)
+        if (projectIds == null || projectIds.isEmpty()) {
+            return response;
+        }
+
+        LocalDateTime startDateTime = startDate != null ? startDate.atStartOfDay() : null;
+        LocalDateTime endDateTime = endDate != null ? endDate.plusDays(1).atStartOfDay() : null;
+
+        // Fetch unresolved (NOT RESOLVED, NOT CLOSED) incidents with severity
+        // using the repository projection query
+        List<IncidentAgingProjectionDto> agingData;
+        if (startDateTime != null && endDateTime != null) {
+            agingData = incidentRepository.findUnresolvedSeverityByProjectIdsInAndDateRange(
+                    projectIds,
+                    List.of(IncidentStatus.RESOLVED, IncidentStatus.CLOSED),
+                    startDateTime,
+                    endDateTime
+            );
+        } else {
+            agingData = incidentRepository.findUnresolvedSeverityByProjectIdsInAndDateRange(
+                    projectIds,
+                    List.of(IncidentStatus.RESOLVED, IncidentStatus.CLOSED),
+                    null,
+                    null
+            );
+        }
+
+        // Bucket counts: 0-7, 8-30, 31-60, 61-90, over-90
+        long[] bucketCounts = {0L, 0L, 0L, 0L, 0L};
+        // Severity bucket counts: [severityIndex][bucketIndex]
+        long[][] severityBucketCounts = new long[4][5];
+        // Initialize severity bucket counts
+        Arrays.fill(severityBucketCounts[0], 0L);
+        Arrays.fill(severityBucketCounts[1], 0L);
+        Arrays.fill(severityBucketCounts[2], 0L);
+        Arrays.fill(severityBucketCounts[3], 0L);
+
+        long oldestAgeDays = 0;
+        long totalAgeDays = 0;
+        long ageCount = 0;
+
+        // Severity index mapping: CRITICAL=0, HIGH=1, MEDIUM=2, LOW=3
+        // Maps IncidentSeverity P1_CRITICAL->CRITICAL, P2_HIGH->HIGH, P3_MEDIUM->MEDIUM, P4_LOW->LOW
+        String[] severityNames = {"CRITICAL", "HIGH", "MEDIUM", "LOW"};
+
+        for (IncidentAgingProjectionDto record : agingData) {
+            LocalDateTime createdAt = record.getCreatedAt();
+            IncidentSeverity severity = record.getSeverity();
+
+            // Clamp negative ages (future createdAt) to zero
+            long ageDays;
+            if (createdAt.isAfter(now)) {
+                ageDays = 0;
+            } else {
+                // Completed elapsed days
+                ageDays = now.toLocalDate().toEpochDay() - createdAt.toLocalDate().toEpochDay();
+            }
+
+            // Update oldest age
+            if (ageCount == 0 || ageDays > oldestAgeDays) {
+                oldestAgeDays = ageDays;
+            }
+
+            // Add to total for average
+            totalAgeDays += ageDays;
+            ageCount++;
+
+            // Assign to bucket based on completed days
+            if (ageDays <= 7) {
+                bucketCounts[0]++;
+                // Add to severity bucket
+                int sevIndex = getIncidentSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][0]++;
+                }
+            } else if (ageDays <= 30) {
+                bucketCounts[1]++;
+                int sevIndex = getIncidentSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][1]++;
+                }
+            } else if (ageDays <= 60) {
+                bucketCounts[2]++;
+                int sevIndex = getIncidentSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][2]++;
+                }
+            } else if (ageDays <= 90) {
+                bucketCounts[3]++;
+                int sevIndex = getIncidentSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][3]++;
+                }
+            } else {
+                // over-90-days
+                bucketCounts[4]++;
+                int sevIndex = getIncidentSeverityIndex(severity, severityNames);
+                if (sevIndex >= 0) {
+                    severityBucketCounts[sevIndex][4]++;
+                }
+            }
+        }
+
+        // Set bucket counts on response
+        response.getAgingBuckets().put("0-7 days", bucketCounts[0]);
+        response.getAgingBuckets().put("8-30 days", bucketCounts[1]);
+        response.getAgingBuckets().put("31-60 days", bucketCounts[2]);
+        response.getAgingBuckets().put("61-90 days", bucketCounts[3]);
+        response.getAgingBuckets().put("over-90-days", bucketCounts[4]);
+
+        // Set severity bucket counts on response
+        for (int i = 0; i < severityNames.length; i++) {
+            String sevName = severityNames[i];
+            Map<String, Long> severityBuckets = new LinkedHashMap<>();
+            severityBuckets.put("0-7 days", severityBucketCounts[i][0]);
+            severityBuckets.put("8-30 days", severityBucketCounts[i][1]);
+            severityBuckets.put("31-60 days", severityBucketCounts[i][2]);
+            severityBuckets.put("61-90 days", severityBucketCounts[i][3]);
+            severityBuckets.put("over-90-days", severityBucketCounts[i][4]);
+            response.getAgingBucketsBySeverity().put(sevName, severityBuckets);
+        }
+
+        // Set oldest and average age
+        response.setOldestUnresolvedAgeDays(oldestAgeDays);
+        if (ageCount > 0) {
+            double averageDays = (double) totalAgeDays / ageCount;
+            // Round to two decimal places using BigDecimal
+            BigDecimal avg = BigDecimal.valueOf(averageDays)
+                    .setScale(2, RoundingMode.HALF_UP);
+            response.setAverageUnresolvedAgeDays(avg.doubleValue());
+        } else {
+            response.setAverageUnresolvedAgeDays(0.0);
+        }
+
+        response.setTotalUnresolvedIncidents(ageCount);
+
+        return response;
+    }
+
+    /**
+     * Get the severity index for a given incident severity.
+     * Maps IncidentSeverity enum to 0=CRITICAL, 1=HIGH, 2=MEDIUM, 3=LOW.
+     * IncidentSeverity: P1_CRITICAL, P2_HIGH, P3_MEDIUM, P4_LOW
+     */
+    private int getIncidentSeverityIndex(IncidentSeverity severity, String[] severityNames) {
+        // Map IncidentSeverity to display names
+        String displayName;
+        switch (severity) {
+            case P1_CRITICAL:
+                displayName = "CRITICAL";
+                break;
+            case P2_HIGH:
+                displayName = "HIGH";
+                break;
+            case P3_MEDIUM:
+                displayName = "MEDIUM";
+                break;
+            case P4_LOW:
+                displayName = "LOW";
+                break;
+            default:
+                return -1;
+        }
+        for (int i = 0; i < severityNames.length; i++) {
+            if (severityNames[i].equals(displayName)) {
+                return i;
+            }
+        }
+        return -1;
     }
 }
