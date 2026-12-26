@@ -1,6 +1,7 @@
 package com.secureflow.secureflow_backend.incident.repository;
 
 import com.secureflow.secureflow_backend.dashboard.dto.IncidentAgingProjectionDto;
+import com.secureflow.secureflow_backend.dashboard.dto.IncidentCountsProjectionDto;
 import com.secureflow.secureflow_backend.incident.entity.Incident;
 import com.secureflow.secureflow_backend.incident.entity.IncidentStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -106,5 +107,42 @@ public interface IncidentRepository extends JpaRepository<Incident, Long>, JpaSp
             @Param("resolvedStatuses") List<IncidentStatus> resolvedStatuses,
             @Param("startDate") LocalDateTime startDate,
             @Param("endDate") LocalDateTime endDate
+    );
+
+    @Query("SELECT NEW com.secureflow.secureflow_backend.dashboard.dto.IncidentCountsProjectionDto(" +
+            "COUNT(i), " +
+            "COUNT(CASE WHEN i.status = :openStatus THEN 1 END), " +
+            "COUNT(CASE WHEN i.status = :resolvedStatus THEN 1 END)" +
+            ") " +
+            "FROM Incident i " +
+            "WHERE i.vulnerability.project.id IN :projectIds")
+    IncidentCountsProjectionDto countByVulnerabilityProjectIdInAllTime(
+            @Param("projectIds") List<Long> projectIds,
+
+            @Param("openStatus") IncidentStatus openStatus,
+
+            @Param("resolvedStatus") IncidentStatus resolvedStatus
+
+    );
+
+    @Query("SELECT NEW com.secureflow.secureflow_backend.dashboard.dto.IncidentCountsProjectionDto(" +
+            "COUNT(i), " +
+            "COUNT(CASE WHEN i.status = :openStatus THEN 1 END), " +
+            "COUNT(CASE WHEN i.status = :resolvedStatus THEN 1 END)" +
+            ") " +
+            "FROM Incident i " +
+            "WHERE i.vulnerability.project.id IN :projectIds " +
+            "AND i.createdAt >= :startDate AND i.createdAt < :endDate")
+    IncidentCountsProjectionDto countByVulnerabilityProjectIdInAndStatusAndDateRange(
+            @Param("projectIds") List<Long> projectIds,
+
+            @Param("openStatus") IncidentStatus openStatus,
+
+            @Param("resolvedStatus") IncidentStatus resolvedStatus,
+
+            @Param("startDate") LocalDateTime startDate,
+
+            @Param("endDate") LocalDateTime endDate
+
     );
 }

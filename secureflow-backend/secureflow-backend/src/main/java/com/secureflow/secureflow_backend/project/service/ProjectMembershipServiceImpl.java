@@ -167,10 +167,7 @@ public class ProjectMembershipServiceImpl implements ProjectMembershipService {
     @Override
     @Transactional(readOnly = true)
     public List<Long> getUserProjectIds(Long userId) {
-        return membershipRepository.findByUserId(userId)
-                .stream()
-                .map(m -> m.getProject().getId())
-                .collect(Collectors.toList());
+        return membershipRepository.findProjectIdsByUserId(userId);
     }
 
     @Override

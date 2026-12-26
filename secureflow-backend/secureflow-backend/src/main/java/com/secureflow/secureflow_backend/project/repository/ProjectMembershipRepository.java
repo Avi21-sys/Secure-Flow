@@ -27,6 +27,13 @@ public interface ProjectMembershipRepository extends JpaRepository<ProjectMember
 
     boolean existsByUserIdAndProjectId(Long userId, Long projectId);
 
+    @Query("""
+           SELECT pm.project.id
+           FROM ProjectMembership pm
+           WHERE pm.user.id = :userId
+           """)
+    List<Long> findProjectIdsByUserId(@Param("userId") Long userId);
+
     void deleteByUserIdAndProjectId(Long userId, Long projectId);
 
     long countByProjectIdAndRole(Long projectId, ProjectRole role);
