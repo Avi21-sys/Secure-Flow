@@ -1,3 +1,4 @@
+
 package com.secureflow.secureflow_backend.project.repository;
 
 import com.secureflow.secureflow_backend.project.entity.Project;
@@ -10,6 +11,15 @@ import java.util.List;
 public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findByOrganizationId(Long organizationId);
+
+    @Query("""
+           SELECT p.id
+           FROM Project p
+           WHERE p.organization.id = :organizationId
+           """)
+    List<Long> findProjectIdsByOrganizationId(
+            @Param("organizationId") Long organizationId
+    );
 
     @Query("SELECT DISTINCT p FROM Project p JOIN p.memberships pm WHERE pm.user.id = :userId")
     List<Project> findByUserId(Long userId);
