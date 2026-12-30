@@ -18,6 +18,8 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 
 import java.time.LocalDateTime;
 
@@ -42,8 +44,26 @@ public class SecurityConfig {
 
 
         http
-                // Disable CSRF because we are using JWT
-                .csrf(csrf -> csrf.disable())
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(
+                                CookieCsrfTokenRepository.withHttpOnlyFalse()
+                        )
+                        .csrfTokenRequestHandler(
+                                new CsrfTokenRequestAttributeHandler()
+                        )
+                        .ignoringRequestMatchers(
+                                // Stateless JWT Bearer API endpoints — no cookie-based auth,
+                                // CSRF protection not applicable and causes 403 failures.
+                                "/api/v1/organizations/**",
+                                "/api/v1/projects/**",
+                                "/api/v1/incidents/**",
+                                "/api/v1/dashboard/**",
+                                "/api/v1/audits/**",
+                                "/api/v1/reports/**",
+                                "/api/v1/notifications/**",
+                                "/api/v1/vulnerability/**"
+                        )
+                )
 
 
                 // No session storage, JWT is stateless
